@@ -1,0 +1,283 @@
+//! `gj compat`: does a method fit a workspace's instrument configuration?
+//! Lists every mismatch, and with `--fix` writes a corrected copy.
+
+use mm4_format::catalog::CommandCatalog;
+use mm4_format::compat::{self, Finding, Level};
+use mm4_format::instrument::Instrument;
+use mm4_format::{Method, Workspace};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+type CliResult<T> = Result<T, Box<dyn std::error::Error>>;
+
+#[derive(clap::Args)]
+pub struct Args {
+    /// The method file to check.
+    method: PathBuf,
+    /// The workspace to check it against (default: the one it is in).
+    #[arg(long)]
+    workspace: Option<PathBuf>,
+    /// Workspaces whose methods tell which commands belong to which kind of
+    /// device (default: every workspace next to the target).
+    #[arg(long = "learn-from")]
+    learn_from: Vec<PathBuf>,
+    /// Write a fixed copy of the method here (the original is never changed).
+    #[arg(long)]
+    fix: Option<PathBuf>,
+    /// Use this workspace device for steps on a missing one: OLD-ID=NAME-OR-ID.
+    #[arg(long = "device", value_name = "OLD=NEW")]
+    devices: Vec<String>,
+    /// Replace a name (location, profile, labware…) everywhere: OLD=NEW.
+    #[arg(long = "rename", value_name = "OLD=NEW")]
+    renames: Vec<String>,
+    /// Show notes too (things not checked).
+    #[arg(long)]
+    all: bool,
+    /// Print the findings as JSON.
+    #[arg(long)]
+    json: bool,
+}
+
+fn workspace_of(path: &Path) -> Option<PathBuf> {
+    std::fs::canonicalize(path)
+        .ok()?
+        .ancestors()
+        .find(|d| d.join("Workspace.config").is_file())
+        .map(Path::to_path_buf)
+}
+
+fn pair(s: &str) -> CliResult<(String, String)> {
+    let (a, b) = s
+        .split_once('=')
+        .ok_or_else(|| format!("{s:?} is not OLD=NEW"))?;
+    Ok((a.trim().to_owned(), b.trim().to_owned()))
+}
+
+pub fn run(args: &Args) -> CliResult<ExitCode> {
+    let method = Method::read(&args.method)?;
+    let folder = match &args.workspace {
+        Some(w) => w.clone(),
+        None => workspace_of(&args.method)
+            .ok_or("the method isn't inside a workspace; pass --workspace")?,
+    };
+    let ws = Workspace::read(&folder)?;
+    let (inst, problems) = Instrument::read(&ws);
+
+    let sources = if args.learn_from.is_empty() {
+        vec![folder
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| folder.clone())]
+    } else {
+        args.learn_from.clone()
+    };
+    let mut folders = Vec::new();
+    for s in &sources {
+        crate::find_workspaces(s, 0, &mut folders)?;
+    }
+    let learned: Vec<Workspace> = folders
+        .iter()
+        .filter_map(|f| Workspace::read(f).ok())
+        .collect();
+    let catalog = CommandCatalog::from_workspaces(&learned);
+
+    let findings = compat::check(&method, &ws, &inst, &catalog);
+    if args.json {
+        println!("{}", serde_json::to_string_pretty(&findings)?);
+    } else {
+        println!(
+            "{} against workspace {} ({} devices, {} worktables; command ids from {} workspaces)",
+            args.method
+                .file_name()
+                .map(|f| f.to_string_lossy())
+                .unwrap_or_default(),
+            ws.name,
+            ws.devices.len(),
+            ws.worktables.len(),
+            learned.len()
+        );
+        for p in &problems {
+            println!("  could not read {p}");
+        }
+        print_findings(&findings, args.all);
+    }
+
+    if let Some(out) = &args.fix {
+        let mut fixes = compat::automatic_fixes(&method, &ws, &catalog);
+        for d in &args.devices {
+            let (old, new) = pair(d)?;
+            let target = ws
+                .devices
+                .iter()
+                .find(|x| x.name == new || x.id.eq_ignore_ascii_case(&new))
+                .ok_or_else(|| format!("no device {new:?} in workspace {}", ws.name))?;
+            fixes.devices.retain(|(o, _)| !o.eq_ignore_ascii_case(&old));
+            fixes.devices.push((old, target.id.clone()));
+        }
+        for r in &args.renames {
+            fixes.renames.push(pair(r)?);
+        }
+        let (fixed, changes) = compat::apply(&method, &inst, &fixes);
+        if out.exists()
+            && std::fs::canonicalize(out).ok() == std::fs::canonicalize(&args.method).ok()
+        {
+            return Err("--fix would overwrite the original; give a new file name".into());
+        }
+        std::fs::write(out, fixed.to_bytes())?;
+        println!(
+            "\nWrote {} with {} change(s):",
+            out.display(),
+            changes.len()
+        );
+        for c in &changes {
+            println!("  {c}");
+        }
+        let after = compat::check(&fixed, &ws, &inst, &catalog);
+        let left = after.iter().filter(|f| f.level != Level::Note).count();
+        println!("\nAfter fixing, {left} problem(s) remain:");
+        print_findings(&after, false);
+    }
+
+    let errors = findings.iter().filter(|f| f.level == Level::Error).count();
+    Ok(if errors == 0 {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
+}
+
+fn print_findings(findings: &[Finding], all: bool) {
+    let count = |l| findings.iter().filter(|f| f.level == l).count();
+    println!(
+        "  {} error(s), {} warning(s), {} note(s)",
+        count(Level::Error),
+        count(Level::Warning),
+        count(Level::Note)
+    );
+    // The same problem on many steps is shown once, with the step numbers.
+    let mut groups: Vec<(&Finding, Vec<Option<usize>>)> = Vec::new();
+    for f in findings.iter().filter(|f| all || f.level != Level::Note) {
+        let same = |g: &&mut (&Finding, Vec<Option<usize>>)| {
+            g.0.level == f.level
+                && g.0.what == f.what
+                && g.0.name == f.name
+                && g.0.step.is_some() == f.step.is_some()
+        };
+        match groups.iter_mut().find(same) {
+            Some(g) => g.1.push(f.step),
+            None => groups.push((f, vec![f.step])),
+        }
+    }
+    for (f, steps) in groups {
+        let level = match f.level {
+            Level::Error => "ERROR",
+            Level::Warning => "warn ",
+            Level::Note => "note ",
+        };
+        let at = match steps.as_slice() {
+            [None] | [] => "layout".to_owned(),
+            [Some(s)] => format!("step {s}"),
+            many => {
+                let nums: Vec<String> = many.iter().flatten().map(usize::to_string).collect();
+                format!("{} steps ({})", nums.len(), nums.join(", "))
+            }
+        };
+        println!("  {level} {at}");
+        println!("        {}: {}", f.what, f.message);
+        if !f.available.is_empty() && f.level != Level::Note {
+            let mut list = f.available.clone();
+            let more = list.len().saturating_sub(12);
+            list.truncate(12);
+            let tail = if more > 0 {
+                format!(", +{more} more")
+            } else {
+                String::new()
+            };
+            println!("        available: {}{tail}", list.join(", "));
+        }
+    }
+}
+
+#[derive(clap::Args)]
+pub struct DiffArgs {
+    /// A device config file (e.g. Lynx.config) or a workspace folder.
+    first: PathBuf,
+    /// The config file or workspace to compare it with.
+    second: PathBuf,
+    /// The device whose config to compare when given workspace folders.
+    #[arg(long, default_value = "Lynx")]
+    device: String,
+}
+
+fn config_path(p: &Path, device: &str) -> PathBuf {
+    if p.is_dir() {
+        p.join("Configuration").join(format!("{device}.config"))
+    } else {
+        p.to_path_buf()
+    }
+}
+
+/// `gj config-diff`: what differs between two instrument configurations.
+pub fn diff(args: &DiffArgs) -> CliResult<ExitCode> {
+    use mm4_format::instrument::{diff_components, read_device_config, ConfigDiff};
+    let (a, b) = (
+        config_path(&args.first, &args.device),
+        config_path(&args.second, &args.device),
+    );
+    let first = read_device_config(&a).map_err(|e| format!("{}: {e}", a.display()))?;
+    let second = read_device_config(&b).map_err(|e| format!("{}: {e}", b.display()))?;
+    let diffs = diff_components(&first, &second);
+    println!("1: {}\n2: {}\n", a.display(), b.display());
+    let names = |cs: &[mm4_format::instrument::Component]| {
+        cs.iter()
+            .map(|c| format!("{} {}", c.kind, c.name))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    println!("components in 1: {}", names(&first));
+    println!("components in 2: {}\n", names(&second));
+    if diffs.is_empty() {
+        println!("No differences.");
+        return Ok(ExitCode::SUCCESS);
+    }
+    let mut structural = 0;
+    for d in &diffs {
+        match d {
+            ConfigDiff::OnlyFirst(c) => {
+                structural += 1;
+                println!(
+                    "ONLY IN 1  {} {}  (methods using it won't find it in 2)",
+                    c.kind, c.name
+                );
+            }
+            ConfigDiff::OnlySecond(c) => {
+                structural += 1;
+                println!("ONLY IN 2  {} {}", c.kind, c.name);
+            }
+            ConfigDiff::Setting {
+                kind,
+                name,
+                setting,
+                first,
+                second,
+            } => {
+                let show = |v: &Option<String>| match v {
+                    None => "(not set)".to_owned(),
+                    Some(s) if s.is_empty() => "(empty)".to_owned(),
+                    Some(s) => s.clone(),
+                };
+                println!(
+                    "{kind} {name}: {setting}  1: {}  2: {}",
+                    show(first),
+                    show(second)
+                );
+            }
+        }
+    }
+    println!(
+        "\n{} difference(s): {structural} component(s) missing on one side, {} setting(s) different",
+        diffs.len(),
+        diffs.len() - structural
+    );
+    Ok(ExitCode::SUCCESS)
+}

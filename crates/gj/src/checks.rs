@@ -1,7 +1,8 @@
 //! `gj make-checks`: small MM4 methods that each test one rule the runner
 //! assumes. Run them in MM4, then compare MM4's results with ours.
 
-use mm4_format::method::Parameter;
+use mm4_format::catalog::CommandCatalog;
+use mm4_format::method::{EmailSettings, Parameter, Secret};
 use mm4_format::{Method, Step, Value, Workspace};
 use mm4_runner::sim::{ScriptedHost, SimClock, SimDevices};
 use mm4_runner::time::parse_timestamp;
@@ -16,6 +17,13 @@ pub struct Args {
     /// Folder to write the check methods into.
     #[arg(long)]
     out: PathBuf,
+    /// Write only this check (by number, e.g. 1).
+    #[arg(long)]
+    only: Option<usize>,
+    /// Workspaces whose methods supply MM4's command ids (default: the
+    /// workspace's parent folder, i.e. every workspace next to it).
+    #[arg(long = "learn-from")]
+    learn_from: Vec<PathBuf>,
 }
 
 /// One parameter value.
@@ -27,24 +35,28 @@ enum P {
     Null,
 }
 
-struct Builder {
+struct Builder<'c> {
     core: String,
-    check: usize,
+    catalog: &'c CommandCatalog,
+    /// Commands the catalog has no id for.
+    missing: Vec<String>,
     steps: Vec<Step>,
 }
 
-impl Builder {
-    fn id(&self) -> String {
-        // Stable, distinct ids: check number and step position.
-        format!(
-            "6a000000-0000-4000-8000-{:06}{:06}",
-            self.check,
-            self.steps.len()
-        )
+impl Builder<'_> {
+    /// MM4's id for a Core command, learned from existing methods.
+    fn id(&mut self, command: &str) -> String {
+        match self.catalog.id("Core", command) {
+            Some(id) => id.to_owned(),
+            None => {
+                self.missing.push(command.to_owned());
+                String::new()
+            }
+        }
     }
 
     fn add(&mut self, command: &str, params: &[(&str, P)], vid: bool) -> &mut Self {
-        let id = self.id();
+        let id = self.id(command);
         let mut parameters: Vec<Parameter> = params
             .iter()
             .map(|(k, v)| Parameter {
@@ -243,6 +255,8 @@ struct Check {
     method: Method,
 }
 
+/// A method with the root settings MM4 1.4.9557 writes for a new method
+/// (as in theta_bench's "theta 6", saved by that version).
 fn method(steps: Vec<Step>, description: &str) -> Method {
     Method {
         name: String::new(),
@@ -254,22 +268,39 @@ fn method(steps: Vec<Step>, description: &str) -> Method {
         plate_index: Some(-1),
         plate_name: String::new(),
         schedule_id: String::new(),
-        uses_links: None,
-        has_complete_worktable: None,
-        email: None,
+        uses_links: Some(false),
+        has_complete_worktable: Some(false),
+        email: Some(EmailSettings {
+            send: false,
+            use_global_settings: true,
+            sender: String::new(),
+            smtp_server: String::new(),
+            smtp_port: Some(587),
+            smtp_user: String::new(),
+            smtp_password: Secret::default(),
+            smtp_enable_ssl: true,
+            recipients: String::new(),
+            in_test_mode: false,
+            on_start: false,
+            on_pause_or_error: false,
+            on_finish: false,
+        }),
         other: Vec::new(),
     }
 }
 
-fn checks(core: &str) -> Vec<Check> {
+fn checks(core: &str, catalog: &CommandCatalog) -> Result<Vec<Check>, String> {
     let mut out = Vec::new();
+    let mut missing = Vec::new();
     let mut add = |file: &'static str, question: &'static str, build: &dyn Fn(&mut Builder)| {
         let mut b = Builder {
             core: core.into(),
-            check: out.len() + 1,
+            catalog,
+            missing: Vec::new(),
             steps: Vec::new(),
         };
         build(&mut b);
+        missing.extend(b.missing);
         out.push(Check {
             file,
             question,
@@ -456,7 +487,15 @@ fn checks(core: &str) -> Vec<Check> {
                 .report("GJ14 compare:", "#r#");
         },
     );
-    out
+    if !missing.is_empty() {
+        missing.sort();
+        missing.dedup();
+        return Err(format!(
+            "no MM4 command id known for: {} (no existing method uses them)",
+            missing.join(", ")
+        ));
+    }
+    Ok(out)
 }
 
 /// What our runner says each check writes, or how it fails.
@@ -492,10 +531,36 @@ pub fn make(args: &Args) -> Result<ExitCode, Box<dyn std::error::Error>> {
         .iter()
         .find(|d| d.class_name == "Core")
         .ok_or_else(|| format!("{} has no Core device", ws.name))?;
+    let mut folders = Vec::new();
+    let sources = if args.learn_from.is_empty() {
+        vec![args
+            .workspace
+            .parent()
+            .map(PathBuf::from)
+            .unwrap_or_else(|| args.workspace.clone())]
+    } else {
+        args.learn_from.clone()
+    };
+    for f in &sources {
+        crate::find_workspaces(f, 0, &mut folders)?;
+    }
+    let learned: Vec<Workspace> = folders
+        .iter()
+        .filter_map(|f| Workspace::read(f).ok())
+        .collect();
+    let catalog = CommandCatalog::from_workspaces(&learned);
+    println!(
+        "learned {} command ids from {} workspaces",
+        catalog.len(),
+        learned.len()
+    );
     std::fs::create_dir_all(&args.out)?;
     let mut table =
         String::from("| Check | Question | gj predicts | MM4 says |\n|---|---|---|---|\n");
-    for check in checks(&core.id) {
+    for (n, check) in checks(&core.id, &catalog)?.into_iter().enumerate() {
+        if args.only.is_some_and(|only| only != n + 1) {
+            continue;
+        }
         // Each check must be readable by our own reader before MM4 sees it.
         let bytes = check.method.to_bytes();
         Method::parse(&mm4_format::text::decode(&bytes)?)?;

@@ -5,7 +5,10 @@
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+pub mod catalog;
+pub mod compat;
 pub mod error;
+pub mod instrument;
 pub mod method;
 pub mod object;
 pub mod text;

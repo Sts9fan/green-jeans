@@ -3,6 +3,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod checks;
+mod compat;
 mod simulate;
 
 use clap::{Parser, Subcommand};
@@ -44,6 +45,10 @@ enum Command {
     RunAll(simulate::RunAllArgs),
     /// Write MM4 methods that check the runner's assumptions.
     MakeChecks(checks::Args),
+    /// Check a method against a workspace's instrument configuration, and fix a copy.
+    Compat(compat::Args),
+    /// Compare two instrument configurations (e.g. two Lynx.config files).
+    ConfigDiff(compat::DiffArgs),
 }
 
 fn main() -> ExitCode {
@@ -76,6 +81,8 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
         Command::Run(args) => simulate::run(&args),
         Command::RunAll(args) => simulate::run_all(&args),
         Command::MakeChecks(args) => checks::make(&args),
+        Command::Compat(args) => compat::run(&args),
+        Command::ConfigDiff(args) => compat::diff(&args),
     }
 }
 
