@@ -1,0 +1,17 @@
+[package]
+name = "mm4-format"
+description = "Readers for Method Manager 4 method files and workspace configuration"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+roxmltree.workspace = true
+thiserror.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true
