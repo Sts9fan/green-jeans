@@ -36,22 +36,53 @@ pub struct Labware {
 pub struct Instrument {
     /// Device name -> its components (only devices with a config file).
     pub components: BTreeMap<String, Vec<Component>>,
-    /// List file name (e.g. `User.MotionProfile.config`) -> the names in it.
+    /// List kind (e.g. `MotionProfile`, `TipType`) -> the names in it, from
+    /// the workspace and any ProgramData folders read.
     pub lists: BTreeMap<String, Vec<String>>,
     pub labware: Vec<Labware>,
 }
 
-/// The `User.*.config` files that hold labware rather than names.
-const LABWARE_LISTS: [&str; 3] = [
-    "User.Labware.config",
-    "User.TipboxType.config",
-    "User.WasteType.config",
+/// List kinds that hold labware (with ids) rather than plain names.
+pub const LABWARE_KINDS: [&str; 3] = ["Labware", "TipboxType", "WasteType"];
+
+/// The list files MM4 reads, by kind: `User.MotionProfile.config` and
+/// `DDX.TipType.config` are kinds `MotionProfile` and `TipType`.
+const LIST_KINDS: [&str; 10] = [
+    "Labware",
+    "TipboxType",
+    "WasteType",
+    "TipType",
+    "MotionProfile",
+    "AxisSpeed",
+    "GripperSpeed",
+    "VVPPressure",
+    "PipetteScheme",
+    "Plate",
 ];
+
+/// `<prefix>.<Kind>.config` -> `Kind`, for the kinds above; copies such as
+/// `User.PipetteScheme - Copy.config` are not lists MM4 reads.
+fn list_kind(file: &str) -> Option<String> {
+    let stem = file.strip_suffix(".config")?;
+    let (_, kind) = stem.rsplit_once('.')?;
+    LIST_KINDS.contains(&kind).then(|| kind.to_owned())
+}
 
 impl Instrument {
     /// Read what the workspace defines. Files that are missing or unreadable
     /// are skipped; `problems` says which.
     pub fn read(ws: &Workspace) -> (Instrument, Vec<String>) {
+        Instrument::read_with(ws, &[])
+    }
+
+    /// Read what the workspace defines, plus the shared lists in
+    /// `program_data` folders (MM4's ProgramData holds e.g.
+    /// `DDX.TipboxType.config` and `DDX.TipType.config`). Lists of the same
+    /// kind are merged, as MM4 merges them.
+    pub fn read_with(
+        ws: &Workspace,
+        program_data: &[std::path::PathBuf],
+    ) -> (Instrument, Vec<String>) {
         let mut inst = Instrument::default();
         let mut problems = Vec::new();
         for d in &ws.devices {
@@ -69,37 +100,54 @@ impl Instrument {
                 Err(e) => problems.push(format!("{}: {e}", path.display())),
             }
         }
-        let entries = std::fs::read_dir(&ws.folder)
-            .map(|r| r.flatten().map(|e| e.path()).collect::<Vec<_>>());
-        let mut files = entries.unwrap_or_default();
-        files.sort();
-        for path in files {
-            let Some(file) = path.file_name().and_then(|f| f.to_str()).map(str::to_owned) else {
-                continue;
-            };
-            if !(file.starts_with("User.") && file.ends_with(".config")) || file.contains(" - Copy")
-            {
-                continue;
-            }
-            let parsed = read_text(&path).map_err(|e| e.to_string()).and_then(|t| {
-                roxmltree::Document::parse(&t)
-                    .map_err(|e| e.to_string())
-                    .map(|doc| list_entries(doc.root_element()))
-            });
-            match parsed {
-                Ok(entries) => {
-                    if LABWARE_LISTS.contains(&file.as_str()) {
-                        inst.labware
-                            .extend(entries.iter().map(|(id, name)| Labware {
-                                id: id.clone(),
-                                name: name.clone(),
-                                list: file.clone(),
-                            }));
-                    }
-                    inst.lists
-                        .insert(file, entries.into_iter().map(|(_, n)| n).collect());
+        // Workspace lists are `User.<Kind>.config`; ProgramData has any prefix.
+        let mut dirs: Vec<(&Path, bool)> = vec![(ws.folder.as_path(), true)];
+        dirs.extend(program_data.iter().map(|d| (d.as_path(), false)));
+        for (dir, user_only) in dirs {
+            let mut files = std::fs::read_dir(dir)
+                .map(|r| r.flatten().map(|e| e.path()).collect::<Vec<_>>())
+                .unwrap_or_default();
+            files.sort();
+            for path in files {
+                let Some(file) = path.file_name().and_then(|f| f.to_str()).map(str::to_owned)
+                else {
+                    continue;
+                };
+                let Some(kind) = list_kind(&file) else {
+                    continue;
+                };
+                if user_only && !file.starts_with("User.") {
+                    continue;
                 }
-                Err(e) => problems.push(format!("{}: {e}", path.display())),
+                let parsed = read_text(&path).map_err(|e| e.to_string()).and_then(|t| {
+                    roxmltree::Document::parse(&t)
+                        .map_err(|e| e.to_string())
+                        .map(|doc| list_entries(doc.root_element()))
+                });
+                match parsed {
+                    Ok(entries) => {
+                        if LABWARE_KINDS.contains(&kind.as_str()) {
+                            for (id, name) in &entries {
+                                // The same definition can be in two files (ProgramData
+                                // keeps a copy of User.Labware.config): keep the first.
+                                if !inst.labware.iter().any(|l| l.id.eq_ignore_ascii_case(id)) {
+                                    inst.labware.push(Labware {
+                                        id: id.clone(),
+                                        name: name.clone(),
+                                        list: path.display().to_string(),
+                                    });
+                                }
+                            }
+                        }
+                        let names = inst.lists.entry(kind).or_default();
+                        for (_, n) in entries {
+                            if !names.contains(&n) {
+                                names.push(n);
+                            }
+                        }
+                    }
+                    Err(e) => problems.push(format!("{}: {e}", path.display())),
+                }
             }
         }
         (inst, problems)
@@ -118,9 +166,9 @@ impl Instrument {
             .unwrap_or_default()
     }
 
-    /// A `User.*.config` list, if the workspace has it.
-    pub fn list(&self, file: &str) -> Option<&[String]> {
-        self.lists.get(file).map(Vec::as_slice)
+    /// A list by kind (`MotionProfile`, `TipType`, …), if any file had it.
+    pub fn list(&self, kind: &str) -> Option<&[String]> {
+        self.lists.get(kind).map(Vec::as_slice)
     }
 }
 

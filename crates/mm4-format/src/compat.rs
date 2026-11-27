@@ -38,43 +38,19 @@ pub struct Finding {
 
 /// Parameters that name something from a workspace list, and which list.
 const LIST_PARAMETERS: [(&str, &str, &str); 9] = [
-    (
-        "motionProfileName",
-        "motion profile",
-        "User.MotionProfile.config",
-    ),
-    (
-        "_motionProfileName",
-        "motion profile",
-        "User.MotionProfile.config",
-    ),
+    ("motionProfileName", "motion profile", "MotionProfile"),
+    ("_motionProfileName", "motion profile", "MotionProfile"),
     (
         "preAspirateLLDMotionProfile",
         "motion profile",
-        "User.MotionProfile.config",
+        "MotionProfile",
     ),
-    (
-        "flowrateOrPressure",
-        "VVP pressure",
-        "User.VVPPressure.config",
-    ),
-    (
-        "flowrateOrPressure1",
-        "VVP pressure",
-        "User.VVPPressure.config",
-    ),
-    (
-        "preAspirateLLDVVPParam",
-        "VVP pressure",
-        "User.VVPPressure.config",
-    ),
-    (
-        "_speedProfileName",
-        "gripper speed",
-        "User.GripperSpeed.config",
-    ),
-    ("_speedProfile", "gripper speed", "User.GripperSpeed.config"),
-    ("tipTypeName", "tip type", "User.TipType.config"),
+    ("flowrateOrPressure", "VVP pressure", "VVPPressure"),
+    ("flowrateOrPressure1", "VVP pressure", "VVPPressure"),
+    ("preAspirateLLDVVPParam", "VVP pressure", "VVPPressure"),
+    ("_speedProfileName", "gripper speed", "GripperSpeed"),
+    ("_speedProfile", "gripper speed", "GripperSpeed"),
+    ("tipTypeName", "tip type", "TipType"),
 ];
 
 /// Values that mean "use the default" rather than naming an entry.
@@ -101,6 +77,9 @@ struct Ctx<'a> {
     ws: &'a Workspace,
     inst: &'a Instrument,
     out: Vec<Finding>,
+    /// Labware the layout holds but the workspace doesn't define:
+    /// (label, type name, category, location).
+    missing_labware: Vec<(String, String, String, String)>,
 }
 
 impl Ctx<'_> {
@@ -152,6 +131,7 @@ pub fn check(
         ws,
         inst,
         out: Vec::new(),
+        missing_labware: Vec::new(),
     };
     let device_names: Vec<String> = ws
         .devices
@@ -254,6 +234,7 @@ pub fn check(
     for map in &method.worktable_resource_maps {
         check_resource_map(&mut cx, map);
     }
+    mark_labware_steps(&mut cx, method);
     let mut out = cx.out;
     out.sort_by_key(|f| (f.level, f.step));
     out
@@ -285,28 +266,39 @@ fn check_parameters(cx: &mut Ctx<'_>, i: usize, step: &Step, device: &str) {
         if DEFAULTS.contains(&value.as_str()) || is_dynamic(&value) {
             continue;
         }
-        if list == "User.VVPPressure.config" && !vvp {
+        if list == "VVPPressure" && !vvp {
             continue;
         }
         match cx.inst.list(list) {
             Some([]) => {
-                // Tip types are built into MM4 when the list is empty.
+                // Nothing to check against: no list of this kind was read.
                 cx.push(
                     Level::Note,
                     Some(i),
                     what,
                     &value,
-                    format!("{list} is empty here, so {value:?} isn't checked"),
+                    format!("no {list} list is defined here (workspace or ProgramData), so {value:?} isn't checked"),
                     Vec::new(),
                 );
             }
             Some(names) if !names.contains(&value) => {
+                // A tip type named in a step is looked up when the step runs,
+                // not when MM4 opens the method (LO491's "leak test - 300"
+                // names DDX-96-300F, which its tip list doesn't have).
+                let (level, when) = if list == "TipType" {
+                    (Level::Warning, "; the step may fail when it runs")
+                } else {
+                    (Level::Error, "")
+                };
                 cx.push(
-                    Level::Error,
+                    level,
                     Some(i),
                     what,
                     &value,
-                    format!("{}: {key} {value:?} is not in {list}", step.command_name),
+                    format!(
+                        "{}: {key} {value:?} is not in the {list} list{when}",
+                        step.command_name
+                    ),
                     names.to_vec(),
                 );
             }
@@ -316,7 +308,7 @@ fn check_parameters(cx: &mut Ctx<'_>, i: usize, step: &Step, device: &str) {
                 Some(i),
                 what,
                 &value,
-                format!("this workspace has no {list}"),
+                format!("no {list} list here (workspace or ProgramData)"),
                 Vec::new(),
             ),
         }
@@ -364,7 +356,7 @@ fn check_parameters(cx: &mut Ctx<'_>, i: usize, step: &Step, device: &str) {
         }
         if field == "axisSpeed" {
             if let Some(Value::Text(speed)) = &p.value {
-                check_list(cx, i, step, "axis speed", "User.AxisSpeed.config", speed);
+                check_list(cx, i, step, "axis speed", "AxisSpeed", speed);
             }
         }
     }
@@ -388,7 +380,10 @@ fn check_list(
                 Some(i),
                 what,
                 value,
-                format!("{}: {what} {value:?} is not in {list}", step.command_name),
+                format!(
+                    "{}: {what} {value:?} is not in the {list} list",
+                    step.command_name
+                ),
                 names.to_vec(),
             );
         }
@@ -497,36 +492,74 @@ fn check_resource_map(cx: &mut Ctx<'_>, map: &Node) {
         check_location(cx, None, &device, Some(&table), &location);
         for elem in labware {
             let ep = elem.properties();
-            let name = simple_text(ep, "LabwareName").unwrap_or_default();
-            let id = simple_text(ep, "LabwareId").unwrap_or_default();
-            let category = simple_text(ep, "Category").unwrap_or_default();
+            let name = simple_text(ep, "LabwareName")
+                .unwrap_or_default()
+                .to_owned();
+            let id = simple_text(ep, "LabwareId").unwrap_or_default().to_owned();
+            let category = simple_text(ep, "Category").unwrap_or_default().to_owned();
+            // The label steps use for it, e.g. "IMCStips" or "SamplePlate".
+            let label = simple_text(ep, "Name").unwrap_or_default().to_owned();
+            // MM4 recognises labware by id (27 Nov 2026: it lists the id of
+            // each one it refuses), tip boxes included.
             if cx
                 .inst
                 .labware
                 .iter()
-                .any(|l| l.id.eq_ignore_ascii_case(id))
+                .any(|l| l.id.eq_ignore_ascii_case(&id))
             {
                 continue;
             }
             let same_name = cx.inst.labware.iter().find(|l| l.name == name);
-            let (level, message) = match (same_name, category) {
-                (Some(l), _) => (
-                    Level::Warning,
-                    format!("{name} at {location} has id {id}, but this workspace's {name} has id {} (fixable)", l.id),
+            let available: Vec<String> = cx
+                .inst
+                .labware
+                .iter()
+                .filter(|l| {
+                    l.list.contains(&format!("{category}Type"))
+                        || category == "Plate" && l.list.contains("Labware")
+                })
+                .map(|l| l.name.clone())
+                .collect();
+            let message = match same_name {
+                Some(l) => format!(
+                    "{category} {name} (labelled {label:?}) at {location} has id {id}, but the {name} defined here \
+                     has id {}. MM4 matches labware by id, so it refuses the method (fixable: relink by name)",
+                    l.id
                 ),
-                (None, "Tipbox") => (
-                    Level::Note,
-                    format!("tip box {name} at {location} isn't in any labware list here (tip boxes may be built into MM4)"),
-                ),
-                (None, _) => (
-                    Level::Error,
-                    format!(
-                        "{category} labware {name} at {location} is not defined in this workspace's labware lists. \
-                         MM4 refuses to load it: \"unknown labware resources\""
-                    ),
+                None => format!(
+                    "{category} {name} (labelled {label:?}, id {id}) at {location} is not defined here. \
+                     MM4 refuses to load the method: \"unknown labware resources\""
                 ),
             };
-            cx.push(level, None, "labware", name, message, Vec::new());
+            cx.push(Level::Error, None, "labware", &name, message, available);
+            cx.missing_labware
+                .push((label, name, category, location.clone()));
+        }
+    }
+}
+
+/// Mark the steps that use labware the layout couldn't place.
+fn mark_labware_steps(cx: &mut Ctx<'_>, method: &Method) {
+    let missing = std::mem::take(&mut cx.missing_labware);
+    for (i, step) in method.steps.iter().enumerate() {
+        for (label, name, category, location) in &missing {
+            if label.is_empty() {
+                continue;
+            }
+            let uses = step.parameters.iter().any(|p| match &p.value {
+                Some(Value::Text(v)) => v == label,
+                _ => false,
+            });
+            if uses {
+                cx.push(
+                    Level::Error,
+                    Some(i),
+                    "uses labware",
+                    label,
+                    format!("{} uses {label:?}, the {category} {name} at {location}, which isn't defined here", step.command_name),
+                    Vec::new(),
+                );
+            }
         }
     }
 }
@@ -541,6 +574,8 @@ pub struct Fixes {
     pub renames: Vec<(String, String)>,
     /// Point labware at this workspace's definition of the same name.
     pub relink_labware: bool,
+    /// Use another labware type the workspace defines: old type name -> new.
+    pub labware: Vec<(String, String)>,
 }
 
 /// Fixes that need no choices: steps whose device is missing when the
@@ -620,7 +655,46 @@ fn fix_node(node: &mut Node, inst: &Instrument, fixes: &Fixes, changes: &mut Vec
         } => (properties, Some(items)),
         Node::Null | Node::Simple { .. } => return,
     };
-    let labware_name = simple_text(properties, "LabwareName").map(str::to_owned);
+    let mut labware_name = simple_text(properties, "LabwareName").map(str::to_owned);
+    // A labware swap: the type name, its id and (for tip boxes and waste)
+    // its category all come from the new definition.
+    if let Some((old, new)) = labware_name
+        .as_ref()
+        .and_then(|n| fixes.labware.iter().find(|(o, _)| o == n))
+    {
+        if let Some(def) = inst.labware.iter().find(|l| &l.name == new) {
+            let category = if def.list.contains("TipboxType") {
+                Some("Tipbox")
+            } else if def.list.contains("WasteType") {
+                Some("Waste")
+            } else {
+                None
+            };
+            for p in properties.iter_mut() {
+                if let Node::Simple {
+                    value: Value::Text(v),
+                    ..
+                } = &mut p.node
+                {
+                    match p.name.as_str() {
+                        "LabwareName" => v.clone_from(new),
+                        "LabwareId" => v.clone_from(&def.id),
+                        "Category" => {
+                            if let Some(c) = category {
+                                *v = c.to_owned();
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            changes.push(format!(
+                "worktable layout: labware {old:?} -> {new:?} (id {})",
+                def.id
+            ));
+            labware_name = Some(new.clone());
+        }
+    }
     for p in properties.iter_mut() {
         if let Node::Simple {
             value: Value::Text(v),

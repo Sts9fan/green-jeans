@@ -346,3 +346,247 @@ mod tests {
         Ok(())
     }
 }
+
+#[derive(clap::Args)]
+pub struct AddLabwareArgs {
+    /// The workspace to add to: a copy made by gj (it has gj-changes.txt) is
+    /// changed in place; anything else needs --out.
+    workspace: PathBuf,
+    /// The list file with the definitions, e.g. ProgramData's DDX.TipboxType.config.
+    #[arg(long)]
+    from: PathBuf,
+    /// A labware or tip type to bring, by name or id; repeat for several.
+    #[arg(long = "name", required = true)]
+    names: Vec<String>,
+    /// Make a new copy of the workspace here instead of changing it.
+    #[arg(long)]
+    out: Option<PathBuf>,
+}
+
+/// The root of an empty list is written `<ArrayOfMMLabware … />`: open it.
+fn open_root(text: &str) -> Option<String> {
+    let doc = roxmltree::Document::parse(text).ok()?;
+    let root = doc.root_element();
+    if root.children().any(|c| c.is_element()) || !text[root.range()].ends_with("/>") {
+        return Some(text.to_owned());
+    }
+    let range = root.range();
+    let tag = &text[range.clone()];
+    let opened = format!(
+        "{}>\r\n</{}>",
+        tag.trim_end_matches("/>").trim_end(),
+        root.tag_name().name()
+    );
+    Some(format!(
+        "{}{opened}{}",
+        &text[..range.start],
+        &text[range.end..]
+    ))
+}
+
+/// Insert element texts before the root's closing tag.
+fn insert_elements(text: &str, elements: &[String]) -> CliResult<String> {
+    let text = open_root(text).ok_or("the list file isn't valid XML")?;
+    let close = text.rfind("</").ok_or("the list file has no closing tag")?;
+    let mut out = String::with_capacity(text.len() + 8192);
+    out.push_str(text[..close].trim_end());
+    for e in elements {
+        out.push_str("\r\n  ");
+        out.push_str(&strip_comments(e));
+    }
+    out.push_str("\r\n");
+    out.push_str(&text[close..]);
+    roxmltree::Document::parse(&out)?;
+    Ok(out)
+}
+
+/// A list entry: name, id, its text, and (for a tip box) its tip type's id.
+type ListItem = (String, String, String, Option<String>);
+
+/// List entries (children of the root).
+fn list_items(text: &str) -> CliResult<Vec<ListItem>> {
+    let doc = roxmltree::Document::parse(text)?;
+    Ok(doc
+        .root_element()
+        .children()
+        .filter(roxmltree::Node::is_element)
+        .filter_map(|el| {
+            let field = |tag: &str| {
+                el.children()
+                    .find(|c| c.has_tag_name(tag))
+                    .and_then(|c| c.text())
+                    .map(|t| t.trim().to_owned())
+            };
+            Some((
+                field("Name")?,
+                field("Id").unwrap_or_default(),
+                text.get(el.range())?.to_owned(),
+                field("TipTypeId"),
+            ))
+        })
+        .collect())
+}
+
+/// `Kind` of a list file name: `DDX.TipboxType.config` -> `TipboxType`.
+fn kind_of(path: &Path) -> Option<String> {
+    let file = path.file_name()?.to_str()?;
+    let stem = file.strip_suffix(".config")?;
+    Some(stem.rsplit_once('.')?.1.to_owned())
+}
+
+pub fn add_labware(args: &AddLabwareArgs) -> CliResult<ExitCode> {
+    let ws = match &args.out {
+        Some(out) => {
+            if out.exists() {
+                return Err(
+                    format!("{} already exists; choose a new folder", out.display()).into(),
+                );
+            }
+            let mut budget = MAX_COPY_BYTES;
+            copy_dir(&args.workspace, out, &mut budget)?;
+            out.clone()
+        }
+        None => {
+            if !args.workspace.join("gj-changes.txt").is_file() {
+                return Err(format!(
+                    "{} wasn't made by gj; pass --out to make a copy instead of changing it",
+                    args.workspace.display()
+                )
+                .into());
+            }
+            args.workspace.clone()
+        }
+    };
+    let kind = kind_of(&args.from)
+        .ok_or("can't tell what list --from is (expected e.g. DDX.TipboxType.config)")?;
+    let source = mm4_format::text::read_text(&args.from)?;
+    let items = list_items(&source)?;
+
+    // (kind, element texts) to add; a tip box brings its tip type.
+    let mut adds: Vec<(String, Vec<String>, Vec<String>)> = Vec::new(); // kind, texts, labels
+    let mut push =
+        |kind: &str, text: String, label: String| match adds.iter_mut().find(|(k, _, _)| k == kind)
+        {
+            Some((_, texts, labels)) => {
+                texts.push(text);
+                labels.push(label);
+            }
+            None => adds.push((kind.to_owned(), vec![text], vec![label])),
+        };
+    let tip_types = args.from.parent().and_then(|dir| {
+        let prefix = args
+            .from
+            .file_name()?
+            .to_str()?
+            .split('.')
+            .next()?
+            .to_owned();
+        let path = dir.join(format!("{prefix}.TipType.config"));
+        mm4_format::text::read_text(&path).ok().map(|t| (path, t))
+    });
+    for want in &args.names {
+        let (name, id, text, tip_id) = items
+            .iter()
+            .find(|(n, i, _, _)| n == want || i.eq_ignore_ascii_case(want))
+            .cloned()
+            .ok_or_else(|| {
+                let names: Vec<_> = items.iter().map(|i| i.0.clone()).collect();
+                format!(
+                    "{} has no {want}; it has: {}",
+                    args.from.display(),
+                    names.join(", ")
+                )
+            })?;
+        push(&kind, text, format!("{kind} {name} ({id})"));
+        if let (Some(tip_id), Some((path, tips))) = (tip_id, &tip_types) {
+            if let Some((tname, tid, ttext, _)) = list_items(tips)?
+                .into_iter()
+                .find(|(_, i, _, _)| i.eq_ignore_ascii_case(&tip_id))
+            {
+                push(
+                    "TipType",
+                    ttext,
+                    format!(
+                        "TipType {tname} ({tid}), for {name}, from {}",
+                        path.display()
+                    ),
+                );
+            }
+        }
+    }
+
+    let mut record = String::new();
+    for (kind, texts, labels) in &adds {
+        let target = ws.join(format!("User.{kind}.config"));
+        let existing = mm4_format::text::read_text(&target).unwrap_or_else(|_| {
+            format!(
+                "<?xml version=\"1.0\" encoding=\"utf-8\"?>\r\n<ArrayOfMM{}{} />",
+                if kind == "TipType" {
+                    "TipType"
+                } else {
+                    "Labware"
+                },
+                ""
+            )
+        });
+        let have = list_items(&existing)?;
+        let (mut new_texts, mut new_labels) = (Vec::new(), Vec::new());
+        for (t, l) in texts.iter().zip(labels) {
+            let id = list_items(&format!("<r>{t}</r>"))?
+                .first()
+                .map(|i| i.1.clone())
+                .unwrap_or_default();
+            if have.iter().any(|h| h.1.eq_ignore_ascii_case(&id)) {
+                println!("  already there: {l}");
+                continue;
+            }
+            new_texts.push(t.clone());
+            new_labels.push(l.clone());
+        }
+        if new_texts.is_empty() {
+            continue;
+        }
+        let updated = insert_elements(&existing, &new_texts)?;
+        if target.is_file() {
+            write_like(&target, &target, &updated)?;
+        } else {
+            std::fs::write(&target, updated)?;
+        }
+        for l in &new_labels {
+            println!("  + {l} -> User.{kind}.config");
+            record.push_str(&format!("  + {l} -> User.{kind}.config\r\n"));
+        }
+    }
+    let log = ws.join("gj-changes.txt");
+    let mut prior = std::fs::read_to_string(&log).unwrap_or_default();
+    prior.push_str(&format!(
+        "Labware from {}:\r\n{record}",
+        args.from.display()
+    ));
+    std::fs::write(&log, prior)?;
+    println!("Workspace {}", ws.display());
+    Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(test)]
+mod labware_tests {
+    use super::*;
+
+    #[test]
+    fn adds_to_an_empty_list() -> CliResult<()> {
+        let empty = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\r\n<ArrayOfMMLabware xmlns:version=\"0.00\" />";
+        let item = "<MMLabware><Id>c9792d9f</Id><Name>DDX-96-1250F</Name></MMLabware>".to_owned();
+        let out = insert_elements(empty, std::slice::from_ref(&item))?;
+        let items = list_items(&out)?;
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].0, "DDX-96-1250F");
+        assert!(out.contains("xmlns:version=\"0.00\""));
+        // And to a list that already has entries.
+        let two = insert_elements(
+            &out,
+            &["<MMLabware><Id>x</Id><Name>B</Name></MMLabware>".to_owned()],
+        )?;
+        assert_eq!(list_items(&two)?.len(), 2);
+        Ok(())
+    }
+}

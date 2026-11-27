@@ -30,6 +30,14 @@ pub struct Args {
     /// Replace a name (location, profile, labware…) everywhere: OLD=NEW.
     #[arg(long = "rename", value_name = "OLD=NEW")]
     renames: Vec<String>,
+    /// Use a labware type this workspace defines for a missing one:
+    /// OLD-TYPE=NEW-TYPE (e.g. "Waste=Tip Waste").
+    #[arg(long = "labware", value_name = "OLD=NEW")]
+    labware: Vec<String>,
+    /// MM4's ProgramData folder(s) with shared lists such as
+    /// DDX.TipboxType.config and DDX.TipType.config.
+    #[arg(long = "program-data")]
+    program_data: Vec<PathBuf>,
     /// Show notes too (things not checked).
     #[arg(long)]
     all: bool,
@@ -61,7 +69,7 @@ pub fn run(args: &Args) -> CliResult<ExitCode> {
             .ok_or("the method isn't inside a workspace; pass --workspace")?,
     };
     let ws = Workspace::read(&folder)?;
-    let (inst, problems) = Instrument::read(&ws);
+    let (inst, problems) = Instrument::read_with(&ws, &args.program_data);
 
     let sources = if args.learn_from.is_empty() {
         vec![folder
@@ -116,6 +124,15 @@ pub fn run(args: &Args) -> CliResult<ExitCode> {
         }
         for r in &args.renames {
             fixes.renames.push(pair(r)?);
+        }
+        for l in &args.labware {
+            let (old, new) = pair(l)?;
+            if !inst.labware.iter().any(|d| d.name == new) {
+                return Err(
+                    format!("--labware: {new:?} is not a labware type defined here").into(),
+                );
+            }
+            fixes.labware.push((old, new));
         }
         let (fixed, changes) = compat::apply(&method, &inst, &fixes);
         if out.exists()
@@ -303,11 +320,17 @@ enum LynxCommand {
     },
     /// Copy a workspace and add tools (heads) to the copy from another config.
     AddTool(crate::lynx_edit::AddToolArgs),
+    /// Bring labware or tip definitions into a gj workspace copy.
+    AddLabware(crate::lynx_edit::AddLabwareArgs),
     /// Show what a workspace's Lynx configuration defines.
     Show {
         workspace: PathBuf,
         #[arg(long, default_value = "Lynx")]
         device: String,
+        /// MM4's ProgramData folder(s) with shared lists such as
+        /// DDX.TipboxType.config and DDX.TipType.config.
+        #[arg(long = "program-data")]
+        program_data: Vec<PathBuf>,
     },
 }
 
@@ -315,6 +338,7 @@ enum LynxCommand {
 pub fn lynx(args: &LynxArgs) -> CliResult<ExitCode> {
     match &args.command {
         LynxCommand::AddTool(a) => crate::lynx_edit::add_tool(a),
+        LynxCommand::AddLabware(a) => crate::lynx_edit::add_labware(a),
         LynxCommand::Check { workspace, device } => {
             let ws = Workspace::read(workspace)?;
             let findings = compat::check_device_config(&ws, device);
@@ -327,9 +351,13 @@ pub fn lynx(args: &LynxArgs) -> CliResult<ExitCode> {
                 ExitCode::FAILURE
             })
         }
-        LynxCommand::Show { workspace, device } => {
+        LynxCommand::Show {
+            workspace,
+            device,
+            program_data,
+        } => {
             let ws = Workspace::read(workspace)?;
-            let (inst, problems) = Instrument::read(&ws);
+            let (inst, problems) = Instrument::read_with(&ws, program_data);
             for p in problems {
                 println!("could not read {p}");
             }
@@ -404,6 +432,10 @@ pub struct AllArgs {
     /// List every method, not just the ones with errors.
     #[arg(long)]
     all: bool,
+    /// MM4's ProgramData folder(s) with shared lists such as
+    /// DDX.TipboxType.config and DDX.TipType.config.
+    #[arg(long = "program-data")]
+    program_data: Vec<PathBuf>,
 }
 
 /// `gj compat-all`: check every method of one workspace against another,
@@ -414,7 +446,7 @@ pub fn all(args: &AllArgs) -> CliResult<ExitCode> {
         Some(a) => Workspace::read(a)?,
         None => Workspace::read(&args.methods_from)?,
     };
-    let (inst, _) = Instrument::read(&target);
+    let (inst, _) = Instrument::read_with(&target, &args.program_data);
     let mut learned = Vec::new();
     for f in &args.learn_from {
         let mut folders = Vec::new();

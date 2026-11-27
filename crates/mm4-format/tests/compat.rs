@@ -47,12 +47,20 @@ fn errors(f: &[compat::Finding]) -> Vec<&compat::Finding> {
     f.iter().filter(|f| f.level == Level::Error).collect()
 }
 
+/// LO491 as MM4 sees it on its own PC: the workspace plus its ProgramData
+/// (where the DDX tip boxes are defined).
+fn lo491_instrument(d: &Data) -> Option<Instrument> {
+    Some(Instrument::read_with(&d.lo491, &[program_data()?]).0)
+}
+
 #[test]
 fn lo491_methods_fit_lo491_except_the_96st_one() {
     let Some(d) = data() else {
         return eprintln!("skipped: no workspaces");
     };
-    let (inst, _) = Instrument::read(&d.lo491);
+    let Some(inst) = lo491_instrument(&d) else {
+        return;
+    };
     for mf in d.lo491.methods.iter().filter(|m| !m.archived) {
         let Ok(m) = &mf.method else { continue };
         let found = compat::check(m, &d.lo491, &inst, &d.catalog);
@@ -64,7 +72,8 @@ fn lo491_methods_fit_lo491_except_the_96st_one() {
                 !errs.is_empty()
                     && errs.iter().all(|f| (f.what == "tool" && f.name == "96ST")
                         || (f.what == "labware"
-                            && (f.name == "Waste" || f.name == "96 DeepWell Plate"))),
+                            && (f.name == "Waste" || f.name == "96 DeepWell Plate"))
+                        || f.what == "uses labware"),
                 "{errs:?}"
             );
         } else if mf.path.to_string_lossy() == "Day 1/D1-6.met" {
@@ -110,7 +119,9 @@ fn a_different_lynx_id_is_fixed_automatically() {
     {
         s.device_id = other.into();
     }
-    let (inst, _) = Instrument::read(&d.lo491);
+    let Some(inst) = lo491_instrument(&d) else {
+        return;
+    };
     let before = compat::check(&m, &d.lo491, &inst, &d.catalog);
     assert!(!errors(&before).is_empty());
     assert!(before.iter().any(|f| f.message.contains("fixable")));
@@ -155,4 +166,65 @@ fn a_missing_location_is_reported_and_renamed() {
     let (fixed, _) = compat::apply(&m, &inst, &fixes);
     let after = compat::check(&fixed, &d.lo491, &inst, &d.catalog);
     assert!(!after.iter().any(|f| f.what == "location"));
+}
+
+fn program_data() -> Option<PathBuf> {
+    let d = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../target/1.4.9557.23773 Q1.26/LO491");
+    d.join("DDX.TipboxType.config").is_file().then_some(d)
+}
+
+#[test]
+fn labware_is_matched_by_id_as_mm4_does() {
+    // MM4 refused IMCStips_1mL (27 Nov 2026) for exactly these three, by id.
+    let Some(d) = data() else { return };
+    let Some(m) = method(&d.lo491, "IMCStips_1mL.met") else {
+        return;
+    };
+    let (inst, _) = Instrument::read(&d.lo491);
+    let found = compat::check(&m, &d.lo491, &inst, &d.catalog);
+    let mut missing: Vec<&str> = found
+        .iter()
+        .filter(|f| f.what == "labware" && f.level == Level::Error)
+        .map(|f| f.name.as_str())
+        .collect();
+    missing.sort_unstable();
+    assert_eq!(missing, vec!["96 DeepWell Plate", "DDX-96-1250F", "Waste"]);
+    // The steps that use them are marked: Load/Eject Tips use the tip box.
+    let tips: Vec<Option<usize>> = found
+        .iter()
+        .filter(|f| f.what == "uses labware" && f.name == "IMCStips")
+        .map(|f| f.step)
+        .collect();
+    assert_eq!(tips, vec![Some(8), Some(77)]);
+
+    // With LO491's ProgramData (DDX tip boxes) only the other two remain.
+    let Some(pd) = program_data() else { return };
+    let (inst, _) = Instrument::read_with(&d.lo491, &[pd]);
+    let found = compat::check(&m, &d.lo491, &inst, &d.catalog);
+    assert!(!found.iter().any(|f| f.name == "DDX-96-1250F"));
+    assert!(found.iter().any(|f| f.name == "Waste"));
+}
+
+#[test]
+fn a_labware_swap_uses_the_workspace_definition() {
+    let Some(d) = data() else { return };
+    let Some(m) = method(&d.lo491, "IMCStips_1mL.met") else {
+        return;
+    };
+    let (inst, _) = Instrument::read(&d.lo491);
+    let fixes = compat::Fixes {
+        labware: vec![("Waste".into(), "Tip Waste".into())],
+        ..compat::Fixes::default()
+    };
+    let (fixed, changes) = compat::apply(&m, &inst, &fixes);
+    assert_eq!(changes.len(), 1);
+    let found = compat::check(&fixed, &d.lo491, &inst, &d.catalog);
+    assert!(!found
+        .iter()
+        .any(|f| f.name == "Waste" || f.name == "Waste_01"));
+    // As LO491's own methods write Tip Waste: all-zero id, category Waste.
+    let xml = fixed.to_xml();
+    assert!(xml.contains(r#"name="LabwareName" value="Tip Waste""#));
+    assert!(xml.contains("00000000-0000-0000-0000-000000000000"));
 }
