@@ -54,6 +54,8 @@ enum Command {
     ConfigDiff(compat::DiffArgs),
     /// Look after a workspace's Lynx configuration (show, check).
     Lynx(compat::LynxArgs),
+    /// Put gj's workspace copies into MM4's Workspaces folder (never touches your own).
+    Deploy(lynx_edit::DeployArgs),
 }
 
 fn main() -> ExitCode {
@@ -90,6 +92,7 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
         Command::ConfigDiff(args) => compat::diff(&args),
         Command::CompatAll(args) => compat::all(&args),
         Command::Lynx(args) => compat::lynx(&args),
+        Command::Deploy(args) => lynx_edit::deploy(&args),
     }
 }
 

@@ -592,3 +592,125 @@ mod labware_tests {
         Ok(())
     }
 }
+
+#[derive(clap::Args)]
+pub struct DeployArgs {
+    /// gj workspace copies to deploy (folders holding gj-changes.txt).
+    #[arg(required = true)]
+    copies: Vec<PathBuf>,
+    /// MM4's Workspaces folder, e.g. "/Volumes/[C] Windows 11.hidden/MethodManager4/Workspaces".
+    #[arg(long)]
+    to: PathBuf,
+    /// Also move these old gj copies (by folder name) out of Workspaces into
+    /// gj-replaced; repeat for several.
+    #[arg(long = "retire")]
+    retire: Vec<String>,
+    /// Only say what would happen.
+    #[arg(long)]
+    dry_run: bool,
+}
+
+fn made_by_gj(dir: &Path) -> bool {
+    dir.join("gj-changes.txt").is_file()
+}
+
+/// `gj deploy`: put gj's workspace copies into MM4's Workspaces folder.
+/// Only folders gj made are ever written; a gj copy already there is moved
+/// aside to `<MM4>/gj-replaced/`, never deleted.
+pub fn deploy(args: &DeployArgs) -> CliResult<ExitCode> {
+    if !args.to.is_dir() {
+        return Err(format!(
+            "{} isn't a folder (is the VM running and its drive shared?)",
+            args.to.display()
+        )
+        .into());
+    }
+    let replaced = args.to.parent().unwrap_or(&args.to).join("gj-replaced");
+    let stamp = {
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        mm4_runner::time::format_timestamp(secs as f64)
+            .replace(['/', ':'], "-")
+            .replace(' ', "_")
+    };
+    for old in &args.retire {
+        let target = args.to.join(old);
+        if !target.is_dir() {
+            println!("nothing to retire: {} isn't there", target.display());
+            continue;
+        }
+        if !made_by_gj(&target) {
+            return Err(format!(
+                "{} wasn't made by gj; gj never moves your own workspaces",
+                target.display()
+            )
+            .into());
+        }
+        let aside = replaced.join(format!("{old}_{stamp}"));
+        if args.dry_run {
+            println!("would move {} to {}", target.display(), aside.display());
+        } else {
+            std::fs::create_dir_all(&replaced)?;
+            std::fs::rename(&target, &aside)?;
+            println!("moved {old} to {}", aside.display());
+        }
+    }
+    for copy in &args.copies {
+        let name = copy.file_name().ok_or("a copy has no folder name")?;
+        if !made_by_gj(copy) {
+            return Err(format!(
+                "{} wasn't made by gj (no gj-changes.txt); not deploying it",
+                copy.display()
+            )
+            .into());
+        }
+        let target = args.to.join(name);
+        if target.exists() && !made_by_gj(&target) {
+            return Err(format!(
+                "{} exists and wasn't made by gj; gj never replaces your own workspaces",
+                target.display()
+            )
+            .into());
+        }
+        let staging = args
+            .to
+            .join(format!(".gj-staging-{}", name.to_string_lossy()));
+        if args.dry_run {
+            if target.exists() {
+                println!(
+                    "would move {} to {}",
+                    target.display(),
+                    replaced
+                        .join(format!("{}_{stamp}", name.to_string_lossy()))
+                        .display()
+                );
+            }
+            println!("would copy {} to {}", copy.display(), target.display());
+            continue;
+        }
+        if staging.exists() {
+            return Err(format!(
+                "{} is left from an interrupted deploy; remove it first",
+                staging.display()
+            )
+            .into());
+        }
+        let mut budget = MAX_COPY_BYTES;
+        copy_dir(copy, &staging, &mut budget)?;
+        if target.exists() {
+            std::fs::create_dir_all(&replaced)?;
+            let aside = replaced.join(format!("{}_{stamp}", name.to_string_lossy()));
+            std::fs::rename(&target, &aside)?;
+            println!(
+                "moved the old {} to {}",
+                name.to_string_lossy(),
+                aside.display()
+            );
+        }
+        std::fs::rename(&staging, &target)?;
+        println!("deployed {}", target.display());
+    }
+    Ok(ExitCode::SUCCESS)
+}
