@@ -263,7 +263,7 @@ fn kind_of(error: &str) -> String {
     if let Some(rest) = error.strip_prefix("not supported yet: ") {
         return format!("not supported yet: {rest}");
     }
-    if error.starts_with("variable ") && error.ends_with(" is not set") {
+    if error.starts_with("Can not find a method variable called") {
         return "a variable is used before it is set".into();
     }
     if error.starts_with("no answer for") {

@@ -323,7 +323,11 @@ fn wait_and_timestamps_use_the_clock() {
             &[("Duration", "1000"), ("TimestampVariable", "timeStamp")],
         ),
     ]));
-    assert_eq!(var(&r, "timeStamp"), Some("10/19/2026 12:45:47"));
+    // As MM4 stores it (check 06, 27 Nov 2026).
+    assert_eq!(
+        var(&r, "timeStamp"),
+        Some("TimeStamp;10/19/2026 12:45:47.000")
+    );
     // 900 s, then only 100 s more to reach 1000 s after the stamp.
     let end = r.events.last().map(|e| e.at);
     assert_eq!(end, Some(1000.0));
@@ -416,7 +420,7 @@ fn failures_are_reported_not_panics() {
     // Unsupported variants say so.
     let r = run(&method(vec![step(
         "ListBuilder",
-        &[("ListVariable", "l"), ("Delimiter", ","), ("Action", "1")],
+        &[("ListVariable", "l"), ("Delimiter", ","), ("Action", "2")],
     )]));
     assert!(
         matches!(&r.outcome, Outcome::Failed { error, .. } if error.contains("not supported yet"))
@@ -455,4 +459,52 @@ fn a_device_command_named_wait_goes_to_the_device() {
     assert_eq!(r.outcome, Outcome::Completed);
     assert_eq!(calls, vec!["thetaTemp-1: Wait"]);
     assert_eq!(r.events.last().map(|e| e.at), Some(5.0));
+}
+
+#[test]
+fn list_builder_inserts_like_mm4() {
+    // MM4 check 08: "a,b", insert X at position 1 -> "a,X,b".
+    let r = run(&method(vec![
+        step(
+            "String Builder",
+            &[("Expression", "a,b"), ("AssignToVariable", "l")],
+        ),
+        step(
+            "ListBuilder",
+            &[
+                ("ListVariable", "l"),
+                ("Delimiter", ","),
+                ("NewElement", "X"),
+                ("InsertIndex", "1"),
+                ("Action", "1"),
+            ],
+        ),
+    ]));
+    assert_eq!(r.outcome, Outcome::Completed);
+    assert_eq!(var(&r, "l"), Some("a,X,b"));
+}
+
+#[test]
+fn write_to_output_with_a_variable_writes_only_the_value() {
+    // In every MM4 check log the Output text is dropped when a variable is given.
+    let r = run(&method(vec![
+        step(
+            "String Builder",
+            &[("Expression", "passes=3"), ("AssignToVariable", "result")],
+        ),
+        step(
+            "Write To Output",
+            &[("OutputVariable", "result"), ("Output", "GJ01 loop:")],
+        ),
+        step("Write To Output", &[("Output", "plain text")]),
+    ]));
+    let outputs: Vec<String> = r
+        .events
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EventKind::Output { text } => Some(text.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(outputs, vec!["passes=3", "plain text"]);
 }

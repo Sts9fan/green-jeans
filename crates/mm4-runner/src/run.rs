@@ -438,19 +438,46 @@ impl<'a> Runner<'a> {
                 list,
                 delimiter,
                 element,
+                insert_at,
             } => {
                 let e = resolve(element, &ctx.vars)?;
                 let current = ctx.vars.get(list).unwrap_or_default();
-                let joined = if current.is_empty() {
-                    e
-                } else {
-                    format!("{current}{delimiter}{e}")
+                let joined = match insert_at {
+                    None if current.is_empty() => e,
+                    None => format!("{current}{delimiter}{e}"),
+                    Some(at) => {
+                        // MM4: "a,b" with X at position 1 gives "a,X,b" (check 08).
+                        let at = resolve(at, &ctx.vars)?;
+                        let n = parse_number(&at)
+                            .filter(|n| n.fract() == 0.0 && *n >= 0.0)
+                            .ok_or_else(|| {
+                                RunError::Invalid(format!(
+                                    "insert position {at:?} is not a whole number"
+                                ))
+                            })?;
+                        let mut items: Vec<&str> = if current.is_empty() {
+                            Vec::new()
+                        } else {
+                            current.split(delimiter.as_str()).collect()
+                        };
+                        // Whole and not negative, checked above.
+                        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                        let n = n as usize;
+                        if n > items.len() {
+                            return Err(RunError::Invalid(format!(
+                                "{list} has {} elements; can't insert at position {n}",
+                                items.len()
+                            )));
+                        }
+                        items.insert(n, &e);
+                        items.join(delimiter)
+                    }
                 };
                 ctx.vars.set(list, joined)?;
                 Flow::Next
             }
             Op::TimeStamp { var } => {
-                let stamp = time::format_timestamp(ctx.clock.now());
+                let stamp = time::timestamp_value(ctx.clock.now());
                 ctx.vars.set(var, stamp)?;
                 Flow::Next
             }
@@ -492,15 +519,12 @@ impl<'a> Runner<'a> {
                 Flow::Next
             }
             Op::WriteToOutput { text, var } => {
-                let mut t = ctx.vars.substitute(text)?;
-                if let Some(v) = var {
-                    let value = ctx.vars.require(v)?;
-                    t = if t.is_empty() {
-                        value.to_owned()
-                    } else {
-                        format!("{t} {value}")
-                    };
-                }
+                // With an output variable MM4 writes only its value, not the
+                // text (seen in every check's log, 27 Nov 2026).
+                let t = match var {
+                    Some(v) => ctx.vars.require(v)?.to_owned(),
+                    None => ctx.vars.substitute(text)?,
+                };
                 ctx.log(EventKind::Output { text: t });
                 Flow::Next
             }

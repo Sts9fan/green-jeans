@@ -1,7 +1,8 @@
 /// Why a method could not be prepared or why a step failed.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum RunError {
-    #[error("variable {0} is not set")]
+    /// MM4's wording (check 11, 27 Nov 2026).
+    #[error("Can not find a method variable called '{0}'")]
     UnknownVariable(String),
     #[error("{0}")]
     Invalid(String),

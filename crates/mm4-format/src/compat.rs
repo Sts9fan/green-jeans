@@ -250,6 +250,7 @@ pub fn check(
         check_parameters(&mut cx, i, step, &device.name);
     }
 
+    check_blocks(&mut cx, method);
     for map in &method.worktable_resource_maps {
         check_resource_map(&mut cx, map);
     }
@@ -809,4 +810,80 @@ pub fn check_device_config(ws: &Workspace, device: &str) -> Vec<Finding> {
     }
     out.sort_by_key(|f| f.level);
     out
+}
+
+/// If/End If and Begin Loop/Loop Until must pair up among the enabled steps.
+/// MM4 1.4.9557 stops with "Object reference not set to an instance of an
+/// object." on an If whose End If is disabled (our check 09, 27 Nov 2026).
+fn check_blocks(cx: &mut Ctx<'_>, method: &Method) {
+    let mut open: Vec<(usize, &str)> = Vec::new();
+    for (i, s) in method.steps.iter().enumerate() {
+        if s.device_label().is_some() {
+            continue;
+        }
+        let command = s.command();
+        let closes = match command {
+            "End If" => Some("If"),
+            "Loop Until" => Some("Begin Loop"),
+            _ => None,
+        };
+        if !s.enabled {
+            if closes.is_some() {
+                // A disabled closer: does an enabled opener still need it?
+                if open.last().is_some_and(|(_, o)| Some(*o) == closes) {
+                    let (at, opener) = open.pop().unwrap_or((i, ""));
+                    cx.push(
+                        Level::Error,
+                        Some(at),
+                        "block",
+                        opener,
+                        format!(
+                            "this {opener} is enabled but its {command} (step {i}) is disabled. MM4 stops at the \
+                             {opener} with \"Object reference not set to an instance of an object.\" \
+                             Enable step {i}, or disable step {at} too"
+                        ),
+                        Vec::new(),
+                    );
+                }
+            }
+            continue;
+        }
+        match command {
+            "If" | "Begin Loop" => {
+                open.push((i, if command == "If" { "If" } else { "Begin Loop" }))
+            }
+            "End If" | "Loop Until" => match open.last() {
+                Some((_, o)) if Some(*o) == closes => {
+                    open.pop();
+                }
+                _ => cx.push(
+                    Level::Error,
+                    Some(i),
+                    "block",
+                    command,
+                    format!(
+                        "this {command} has no matching enabled {}",
+                        closes.unwrap_or("block")
+                    ),
+                    Vec::new(),
+                ),
+            },
+            _ => {}
+        }
+    }
+    for (at, opener) in open {
+        let closer = if opener == "If" {
+            "End If"
+        } else {
+            "Loop Until"
+        };
+        cx.push(
+            Level::Error,
+            Some(at),
+            "block",
+            opener,
+            format!("this {opener} has no {closer}"),
+            Vec::new(),
+        );
+    }
 }

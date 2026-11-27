@@ -67,6 +67,13 @@ fn lo491_methods_fit_lo491_except_the_96st_one() {
                             && (f.name == "Waste" || f.name == "96 DeepWell Plate"))),
                 "{errs:?}"
             );
+        } else if mf.path.to_string_lossy() == "Day 1/D1-6.met" {
+            // Its If at step 32 is enabled but the End If at step 52 is disabled:
+            // the pattern that makes MM4 stop (check 09).
+            assert!(
+                errs.len() == 1 && errs[0].what == "block" && errs[0].step == Some(32),
+                "{errs:?}"
+            );
         } else {
             assert!(errs.is_empty(), "{}: {errs:?}", mf.path.display());
         }

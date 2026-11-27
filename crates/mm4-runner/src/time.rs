@@ -19,9 +19,22 @@ pub fn format_timestamp(epoch_seconds: f64) -> String {
     )
 }
 
-/// Parse a stamp written by [`format_timestamp`] (fractions of a second allowed).
+/// What the TimeStamp command stores, as MM4 does (check 06, 27 Nov 2026):
+/// `TimeStamp;11/27/2026 16:43:49.924`.
+pub fn timestamp_value(epoch_seconds: f64) -> String {
+    let whole = epoch_seconds.floor();
+    // Milliseconds, 0..=999.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let ms = (((epoch_seconds - whole) * 1000.0).floor() as u32).min(999);
+    format!("TimeStamp;{}.{ms:03}", format_timestamp(whole))
+}
+
+/// Parse a stamp written by [`format_timestamp`] or [`timestamp_value`]
+/// (the `TimeStamp;` prefix and fractions of a second are allowed).
 pub fn parse_timestamp(text: &str) -> Option<f64> {
-    let (date, clock) = text.trim().split_once(' ')?;
+    let text = text.trim();
+    let text = text.strip_prefix("TimeStamp;").unwrap_or(text);
+    let (date, clock) = text.split_once(' ')?;
     let mut d = date.split('/');
     let (m, day, y): (i64, i64, i64) = (
         d.next()?.parse().ok()?,
@@ -90,6 +103,14 @@ mod tests {
             parse_timestamp("02/29/2024 23:59:59.5"),
             Some(1_709_251_199.5)
         );
+    }
+
+    #[test]
+    fn stores_stamps_as_mm4_does() {
+        let v = timestamp_value(1_795_797_829.924);
+        assert_eq!(v, "TimeStamp;11/27/2026 16:43:49.924");
+        let back = parse_timestamp(&v).unwrap_or(0.0);
+        assert!((back - 1_795_797_829.924).abs() < 1e-6);
     }
 
     #[test]

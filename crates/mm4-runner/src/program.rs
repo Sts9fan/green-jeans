@@ -90,10 +90,12 @@ pub enum Op {
         index: Operand,
         output: String,
     },
+    /// ListBuilder: action 0 appends; action 1 inserts at `insert_at` (from 0).
     ListAppend {
         list: String,
         delimiter: String,
         element: Operand,
+        insert_at: Option<Operand>,
     },
     TimeStamp {
         var: String,
@@ -282,16 +284,23 @@ fn op_for(step: &Step, i: usize) -> RunResult<Op> {
                 output: need(step, "OutputVariable", i)?,
             }
         }
-        "ListBuilder" => match text(step, "Action").as_deref() {
-            Some("0") => Op::ListAppend {
+        "ListBuilder" => {
+            let insert_at = match text(step, "Action").as_deref() {
+                Some("0") => None,
+                Some("1") => Some(operand(step, "InsertIndex", "InsertIndexVariable")),
+                other => {
+                    return Ok(Op::Unsupported {
+                        why: format!("ListBuilder action {}", other.unwrap_or("(none)")),
+                    })
+                }
+            };
+            Op::ListAppend {
                 list: need(step, "ListVariable", i)?,
                 delimiter: need(step, "Delimiter", i)?,
                 element: operand(step, "NewElement", "NewElementVariable"),
-            },
-            other => Op::Unsupported {
-                why: format!("ListBuilder action {}", other.unwrap_or("(none)")),
-            },
-        },
+                insert_at,
+            }
+        }
         "TimeStamp" => {
             if flag(step, "UseCustomFormat") {
                 Op::Unsupported {
