@@ -11,6 +11,7 @@ pub mod object;
 pub mod text;
 pub mod value;
 pub mod workspace;
+pub mod write;
 
 pub use error::{Error, Result};
 pub use method::{Method, Parameter, Step};

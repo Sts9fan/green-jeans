@@ -247,7 +247,7 @@ impl Step {
                         .ok_or_else(|| Error::format("parameter", "key is not text"))?;
                     let value = match v {
                         Node::Null => None,
-                        Node::Simple { value } => Some(value.clone()),
+                        Node::Simple { value, .. } => Some(value.clone()),
                         other => {
                             return Err(Error::format(
                                 format!("parameter {key}"),

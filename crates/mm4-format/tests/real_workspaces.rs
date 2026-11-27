@@ -36,6 +36,16 @@ fn every_real_method_reads() -> Result<(), Box<dyn std::error::Error>> {
         for mf in &ws.methods {
             match &mf.method {
                 Ok(m) => {
+                    // Writing a method and reading it back gives the same method.
+                    match mm4_format::Method::parse(&m.to_xml()) {
+                        Ok(again) if &again == m => {}
+                        Ok(_) => failures
+                            .push(format!("{}: changed when written back", mf.path.display())),
+                        Err(e) => failures.push(format!(
+                            "{}: written copy unreadable: {e}",
+                            mf.path.display()
+                        )),
+                    }
                     methods += 1;
                     steps += m.steps.len();
                     for s in &m.steps {

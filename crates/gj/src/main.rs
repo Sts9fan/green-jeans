@@ -2,6 +2,7 @@
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod checks;
 mod simulate;
 
 use clap::{Parser, Subcommand};
@@ -41,6 +42,8 @@ enum Command {
     Run(simulate::RunArgs),
     /// Simulate every current method below these folders and summarise.
     RunAll(simulate::RunAllArgs),
+    /// Write MM4 methods that check the runner's assumptions.
+    MakeChecks(checks::Args),
 }
 
 fn main() -> ExitCode {
@@ -72,6 +75,7 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
         Command::Check { folders } => check(&folders),
         Command::Run(args) => simulate::run(&args),
         Command::RunAll(args) => simulate::run_all(&args),
+        Command::MakeChecks(args) => checks::make(&args),
     }
 }
 

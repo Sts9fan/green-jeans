@@ -289,7 +289,7 @@ fn op_for(step: &Step, i: usize) -> RunResult<Op> {
                 element: operand(step, "NewElement", "NewElementVariable"),
             },
             other => Op::Unsupported {
-                why: format!("ListBuilder action {other:?}"),
+                why: format!("ListBuilder action {}", other.unwrap_or("(none)")),
             },
         },
         "TimeStamp" => {

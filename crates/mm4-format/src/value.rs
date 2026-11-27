@@ -61,6 +61,40 @@ impl Value {
         })
     }
 
+    /// The text written in the `value` attribute.
+    pub fn raw(&self) -> String {
+        match self {
+            Value::Text(s) | Value::Guid(s) => s.clone(),
+            Value::Bool(b) => if *b { "True" } else { "False" }.to_owned(),
+            Value::Byte(n) => n.to_string(),
+            Value::Int16(n) => n.to_string(),
+            Value::Int32(n) => n.to_string(),
+            Value::UInt32(n) => n.to_string(),
+            Value::Double(n) => match n {
+                n if n.is_nan() => "NaN".to_owned(),
+                n if *n == f64::INFINITY => "Infinity".to_owned(),
+                n if *n == f64::NEG_INFINITY => "-Infinity".to_owned(),
+                n => format!("{n}"),
+            },
+            Value::Other { raw, .. } | Value::Unparsed { raw, .. } => raw.clone(),
+        }
+    }
+
+    /// The .NET type to write for this value when it is typed.
+    pub fn type_name(&self) -> &str {
+        match self {
+            Value::Text(_) => "System.String, mscorlib",
+            Value::Bool(_) => "System.Boolean, mscorlib",
+            Value::Byte(_) => "System.Byte, mscorlib",
+            Value::Int16(_) => "System.Int16, mscorlib",
+            Value::Int32(_) => "System.Int32, mscorlib",
+            Value::UInt32(_) => "System.UInt32, mscorlib",
+            Value::Double(_) => "System.Double, mscorlib",
+            Value::Guid(_) => "System.Guid, mscorlib",
+            Value::Other { type_name, .. } | Value::Unparsed { type_name, .. } => type_name,
+        }
+    }
+
     /// The value as text, for values stored as text.
     pub fn as_text(&self) -> Option<&str> {
         match self {

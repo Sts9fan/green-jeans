@@ -25,6 +25,9 @@ pub const MAX_DEPTH: usize = 128;
 pub enum Node {
     Null,
     Simple {
+        /// The `type` attribute as written, so writing the node back keeps it.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        type_name: Option<String>,
         value: Value,
     },
     Complex {
@@ -83,7 +86,7 @@ impl Node {
     /// The value of a `Simple` node.
     pub fn value(&self) -> Option<&Value> {
         match self {
-            Node::Simple { value } => Some(value),
+            Node::Simple { value, .. } => Some(value),
             _ => None,
         }
     }
@@ -130,6 +133,7 @@ fn parse(el: roxmltree::Node<'_, '_>, depth: usize) -> Result<Node> {
             let raw = el.attribute("value").unwrap_or_default();
             Ok(Node::Simple {
                 value: Value::parse(type_name.as_deref(), raw),
+                type_name,
             })
         }
         "Complex" => Ok(Node::Complex {
