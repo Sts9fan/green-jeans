@@ -106,6 +106,7 @@ dependencies = [
  "mm4-format",
  "mm4-runner",
  "serde_json",
+ "theta-odm",
 ]
 
 [[package]]
@@ -242,6 +243,15 @@ dependencies = [
  "proc-macro2",
  "quote",
  "unicode-ident",
+]
+
+[[package]]
+name = "theta-odm"
+version = "0.1.0"
+dependencies = [
+ "mm4-format",
+ "mm4-runner",
+ "roxmltree",
 ]
 
 [[package]]

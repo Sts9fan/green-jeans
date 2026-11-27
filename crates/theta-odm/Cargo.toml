@@ -1,0 +1,14 @@
+[package]
+name = "theta-odm"
+description = "theta ODM modules (thetaTemp, thetaShake, thetaShake HT, thetaFlex) as a Green Jeans device"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+mm4-format.workspace = true
+mm4-runner.workspace = true
+roxmltree.workspace = true
+
+[lints]
+workspace = true

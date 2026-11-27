@@ -44,6 +44,11 @@ pub struct DeviceCall<'a> {
 /// The device layer: pipettors, shakers, grippers, axes, outputs…
 pub trait Devices {
     fn execute(&mut self, call: &DeviceCall<'_>, ctx: &mut Context<'_>) -> RunResult<()>;
+
+    /// Called once when the top-level method ends, however it ends.
+    fn finish(&mut self, ctx: &mut Context<'_>, outcome: &Outcome) {
+        let _ = (ctx, outcome);
+    }
 }
 
 /// What happened, in order.
@@ -191,6 +196,7 @@ impl<'a> Runner<'a> {
                 }
             }
         };
+        self.devices.finish(&mut ctx, &outcome);
         Report {
             outcome,
             events: ctx.events,

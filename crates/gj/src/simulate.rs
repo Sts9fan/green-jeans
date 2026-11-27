@@ -3,7 +3,7 @@
 use mm4_format::Workspace;
 use mm4_runner::sim::{ScriptedHost, SimClock, SimDevices};
 use mm4_runner::time::{format_timestamp, parse_timestamp};
-use mm4_runner::{EventKind, Outcome, Report, Runner, Variables};
+use mm4_runner::{Clock, EventKind, Outcome, Report, Runner, Variables};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -110,9 +110,13 @@ impl Common {
         let mut host = self.host()?;
         let mut devices = self.devices()?;
         let mut clock = self.clock()?;
-        let mut runner = Runner::new(ws, &mut devices, &mut host);
-        runner.step_limit = self.step_limit;
-        let report = runner.run(name, method, self.vars()?, &mut clock);
+        let report = {
+            // theta ODM modules are simulated as modules; other devices only log.
+            let mut theta = theta_odm::ThetaDevices::simulated(ws, clock.now(), &mut devices)?;
+            let mut runner = Runner::new(ws, &mut theta, &mut host);
+            runner.step_limit = self.step_limit;
+            runner.run(name, method, self.vars()?, &mut clock)
+        };
         Ok((report, devices))
     }
 }
@@ -153,7 +157,7 @@ pub fn run(args: &RunArgs) -> CliResult<ExitCode> {
         println!("{}", serde_json::to_string_pretty(&report.events)?);
     } else {
         let start = args.common.clock()?;
-        print_log(&report, mm4_runner::Clock::now(&start));
+        print_log(&report, start.now());
     }
     Ok(if report.outcome == Outcome::Completed {
         ExitCode::SUCCESS
