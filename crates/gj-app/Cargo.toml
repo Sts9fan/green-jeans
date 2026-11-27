@@ -1,0 +1,20 @@
+[package]
+name = "gj-app"
+description = "Green Jeans desktop app: open MM4 workspaces, see and fix method mismatches, simulate, build methods"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "green-jeans"
+path = "src/main.rs"
+
+[dependencies]
+mm4-format.workspace = true
+mm4-runner.workspace = true
+theta-odm.workspace = true
+eframe = "0.37"
+rfd = "0.18"
+
+[lints]
+workspace = true

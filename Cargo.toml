@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/mm4-format", "crates/gj", "crates/mm4-runner", "crates/theta-odm", "crates/gj-mcp"]
+members = ["crates/mm4-format", "crates/gj", "crates/mm4-runner", "crates/theta-odm", "crates/gj-mcp", "crates/gj-app"]
 
 [workspace.package]
 version = "0.1.0"

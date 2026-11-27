@@ -17,6 +17,20 @@ checked against MM4 itself with small test methods.
 | `theta-odm` | theta ODM modules (thetaTemp, thetaShake, thetaFlex) as a simulated device |
 | `gj-mcp` | The MCP server for agents |
 | `gj` | The command line |
+| `gj-app` | The desktop app, `green-jeans` |
+
+## The app
+
+```bash
+cargo run --release -p gj-app -- [WORKSPACE] [--program-data DIR] [--method PATH] [--step N]
+```
+
+Open a workspace (and optionally MM4's ProgramData folder) to see every method
+marked ✓ or ✗ for whether MM4 will open it here. Pick a method to see its
+steps, indented by block, with problems marked in red; pick a step to see what's
+wrong with it and edit its parameters. Check, Simulate and Save as… (saving
+keeps a `.met.bak` of anything it replaces). `--screenshot OUT.bmp` saves an
+image of the window and closes.
 
 ## The `gj` command
 
