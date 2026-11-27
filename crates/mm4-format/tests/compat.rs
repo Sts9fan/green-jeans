@@ -228,3 +228,36 @@ fn a_labware_swap_uses_the_workspace_definition() {
     assert!(xml.contains(r#"name="LabwareName" value="Tip Waste""#));
     assert!(xml.contains("00000000-0000-0000-0000-000000000000"));
 }
+
+#[test]
+fn a_liquid_waste_swapped_for_a_plate_becomes_a_plate() {
+    // IMCStips_1mL only dispenses into "Waste_01", so it's a liquid waste:
+    // a deep-well plate stands in for it, and its category must follow.
+    let Some(d) = data() else { return };
+    let Some(m) = method(&d.lo491, "IMCStips_1mL.met") else {
+        return;
+    };
+    let (inst, _) = Instrument::read(&d.lo491);
+    let fixes = compat::Fixes {
+        labware: vec![
+            ("Waste".into(), "96 Well NUNC DWP Round".into()),
+            ("96 DeepWell Plate".into(), "96 Well NUNC DWP Round".into()),
+        ],
+        ..compat::Fixes::default()
+    };
+    let (fixed, _) = compat::apply(&m, &inst, &fixes);
+    let found = compat::check(&fixed, &d.lo491, &inst, &d.catalog);
+    assert!(!found
+        .iter()
+        .any(|f| f.what == "labware" && f.name != "DDX-96-1250F"));
+    let xml = fixed.to_xml();
+    let at = xml.find(r#"name="Name" value="Waste_01""#).unwrap_or(0);
+    // Name, BarcodeId, LabwareName, LabwareId, Category follow in that order.
+    let element = &xml[at..(at + 600).min(xml.len())];
+    assert!(
+        element.contains(r#"name="Category" value="Plate""#),
+        "{element}"
+    );
+    assert!(element.contains("c0a8f196-4caa-43fa-be2d-013c672934e8"));
+    assert_eq!(fixed.steps, m.steps);
+}

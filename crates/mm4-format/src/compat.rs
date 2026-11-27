@@ -663,13 +663,21 @@ fn fix_node(node: &mut Node, inst: &Instrument, fixes: &Fixes, changes: &mut Vec
         .and_then(|n| fixes.labware.iter().find(|(o, _)| o == n))
     {
         if let Some(def) = inst.labware.iter().find(|l| &l.name == new) {
-            let category = if def.list.contains("TipboxType") {
-                Some("Tipbox")
-            } else if def.list.contains("WasteType") {
-                Some("Waste")
-            } else {
-                None
-            };
+            // The definition's own category (a liquid waste swapped for a
+            // deep-well plate becomes a Plate); else the list it came from.
+            let category = def
+                .category
+                .as_deref()
+                .filter(|c| !c.is_empty())
+                .or_else(|| {
+                    if def.list.contains("TipboxType") {
+                        Some("Tipbox")
+                    } else if def.list.contains("WasteType") {
+                        Some("Waste")
+                    } else {
+                        None
+                    }
+                });
             for p in properties.iter_mut() {
                 if let Node::Simple {
                     value: Value::Text(v),

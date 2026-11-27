@@ -27,6 +27,8 @@ pub struct Component {
 pub struct Labware {
     pub id: String,
     pub name: String,
+    /// The definition's own `<Category>`: Plate, Tipbox, Waste, …
+    pub category: Option<String>,
     /// The list it came from, e.g. `User.Labware.config`.
     pub list: String,
 }
@@ -127,20 +129,21 @@ impl Instrument {
                 match parsed {
                     Ok(entries) => {
                         if LABWARE_KINDS.contains(&kind.as_str()) {
-                            for (id, name) in &entries {
+                            for (id, name, category) in &entries {
                                 // The same definition can be in two files (ProgramData
                                 // keeps a copy of User.Labware.config): keep the first.
                                 if !inst.labware.iter().any(|l| l.id.eq_ignore_ascii_case(id)) {
                                     inst.labware.push(Labware {
                                         id: id.clone(),
                                         name: name.clone(),
+                                        category: category.clone(),
                                         list: path.display().to_string(),
                                     });
                                 }
                             }
                         }
                         let names = inst.lists.entry(kind).or_default();
-                        for (_, n) in entries {
+                        for (_, n, _) in entries {
                             if !names.contains(&n) {
                                 names.push(n);
                             }
@@ -206,8 +209,8 @@ fn read_components(path: &Path) -> Result<Vec<Component>, String> {
         .collect())
 }
 
-/// Each list entry's `Id` (may be empty) and `Name`.
-fn list_entries(root: roxmltree::Node<'_, '_>) -> Vec<(String, String)> {
+/// Each list entry's `Id` (may be empty), `Name` and `Category` (if any).
+fn list_entries(root: roxmltree::Node<'_, '_>) -> Vec<(String, String, Option<String>)> {
     root.children()
         .filter(roxmltree::Node::is_element)
         .filter_map(|el| {
@@ -217,7 +220,11 @@ fn list_entries(root: roxmltree::Node<'_, '_>) -> Vec<(String, String)> {
                     .and_then(|c| c.text())
                     .map(|t| t.trim().to_owned())
             };
-            Some((field("Id").unwrap_or_default(), field("Name")?))
+            Some((
+                field("Id").unwrap_or_default(),
+                field("Name")?,
+                field("Category"),
+            ))
         })
         .collect()
 }
