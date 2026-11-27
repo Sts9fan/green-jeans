@@ -91,6 +91,34 @@ fn set_field(text: &str, tag: &str, value: &str) -> Option<String> {
     Some(format!("{}{value}{}", &text[..a], &text[b..]))
 }
 
+/// Remove `<!-- … -->` from copied text (an unclosed one is kept as is, and
+/// then fails the config check below).
+fn strip_comments(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find("<!--") {
+        let Some(end) = rest[start..].find("-->") else {
+            break;
+        };
+        out.push_str(&rest[..start]);
+        rest = &rest[start + end + 3..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Write `text` with the same byte-order mark (or none) as `original` had.
+fn write_like(original: &Path, out: &Path, text: &str) -> CliResult<()> {
+    let had_bom = std::fs::read(original)?.starts_with(&[0xEF, 0xBB, 0xBF]);
+    let mut bytes = Vec::with_capacity(text.len() + 3);
+    if had_bom {
+        bytes.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
+    }
+    bytes.extend_from_slice(text.as_bytes());
+    std::fs::write(out, bytes)?;
+    Ok(())
+}
+
 fn copy_dir(from: &Path, to: &Path, budget: &mut u64) -> CliResult<()> {
     std::fs::create_dir_all(to)?;
     for entry in std::fs::read_dir(from)? {
@@ -209,24 +237,27 @@ pub fn add_tool(args: &AddToolArgs) -> CliResult<ExitCode> {
         .ok_or("the config has no closing tag")?;
     let mut new_text = String::with_capacity(target_text.len() + 4096);
     new_text.push_str(target_text[..close].trim_end());
-    let stamp = "added by gj lynx add-tool";
-    for (label, text) in &adds {
-        new_text.push_str(&format!(
-            "\r\n  <!-- {label}: {stamp} from {} -->\r\n  ",
-            args.from.display()
-        ));
-        new_text.push_str(text);
+    // No XML comments: MM4 reads every child of the root as a component, and
+    // two comments fail the whole workspace with "An item with the same key
+    // has already been added. Param = " (27 Nov 2026). What was added is
+    // recorded in gj-changes.txt instead.
+    for (_, text) in &adds {
+        new_text.push_str("\r\n  ");
+        new_text.push_str(&strip_comments(text));
     }
     new_text.push_str("\r\n");
     new_text.push_str(&target_text[close..]);
-    // The result must still read as a config file.
+    // The result must still read as a config file, with no comments.
     elements(&new_text)?;
+    if new_text.contains("<!--") && !target_text.contains("<!--") {
+        return Err(
+            "a copied element still holds a comment; MM4 would refuse the workspace".into(),
+        );
+    }
 
     let mut budget = MAX_COPY_BYTES;
     copy_dir(&args.workspace, &args.out, &mut budget)?;
-    let mut bytes = vec![0xEF, 0xBB, 0xBF];
-    bytes.extend_from_slice(new_text.as_bytes());
-    std::fs::write(args.out.join(&config_rel), bytes)?;
+    write_like(&target_path, &args.out.join(&config_rel), &new_text)?;
 
     // Settings files the added axes name, from next to the source config.
     let source_dir = args
@@ -255,9 +286,11 @@ pub fn add_tool(args: &AddToolArgs) -> CliResult<ExitCode> {
         args.out.file_name(),
     ) {
         if let Some(renamed) = set_field(&text, "Name", &folder.to_string_lossy()) {
-            let mut b = vec![0xEF, 0xBB, 0xBF];
-            b.extend_from_slice(renamed.as_bytes());
-            std::fs::write(&ws_config, b)?;
+            write_like(
+                &args.workspace.join("Workspace.config"),
+                &ws_config,
+                &renamed,
+            )?;
         }
     }
 
@@ -276,6 +309,19 @@ pub fn add_tool(args: &AddToolArgs) -> CliResult<ExitCode> {
     for n in &notes {
         println!("  note: {n}");
     }
+    let mut record = format!(
+        "Made by gj lynx add-tool from {}\r\nTools from {}{}:\r\n",
+        args.workspace.display(),
+        args.from.display(),
+        if args.disabled { " (disabled)" } else { "" }
+    );
+    for (label, _) in &adds {
+        record.push_str(&format!("  + {label}\r\n"));
+    }
+    for n in &notes {
+        record.push_str(&format!("  note: {n}\r\n"));
+    }
+    std::fs::write(args.out.join("gj-changes.txt"), record)?;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -295,6 +341,8 @@ mod tests {
         let text = set_field(&text, "Enabled", "false").unwrap_or_default();
         assert!(text.contains("<Name>96ST</Name>") && text.contains("<Enabled>false</Enabled>"));
         assert!(text.starts_with("<PipetteTool>") && text.ends_with("</PipetteTool>"));
+        assert!(!text.contains("<!--"));
+        assert_eq!(strip_comments("a<!-- x -->b<!--y-->c"), "abc");
         Ok(())
     }
 }

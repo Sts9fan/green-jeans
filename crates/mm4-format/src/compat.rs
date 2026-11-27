@@ -686,6 +686,24 @@ pub fn check_device_config(ws: &Workspace, device: &str) -> Vec<Finding> {
             return out;
         }
     };
+    // MM4 reads every child of the root as a component: comments break the
+    // workspace ("An item with the same key has already been added. Param = ",
+    // 27 Nov 2026). Our real Lynx.config files have none.
+    let comments = crate::text::read_text(&path)
+        .map(|t| t.matches("<!--").count())
+        .unwrap_or(0);
+    if comments > 0 {
+        push(
+            Level::Error,
+            "comment",
+            device,
+            format!(
+                "{device}.config has {comments} XML comment(s). MM4 can fail to load the workspace: \
+                 \"An item with the same key has already been added. Param = \". Remove them"
+            ),
+            Vec::new(),
+        );
+    }
     if !ws.devices.iter().any(|d| d.name == device) {
         push(
             Level::Error,
