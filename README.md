@@ -1,0 +1,65 @@
+# Green Jeans
+
+Tools in Rust for working with Method Manager 4 (MM4) methods and workspaces:
+read and write `.met` methods, check whether a method fits a workspace's
+instrument configuration and fix it, simulate methods, and let AI agents build
+methods through MCP.
+
+The formats and rules come from our own workspaces, methods and MM4 run logs,
+checked against MM4 itself with small test methods.
+
+## Crates
+
+| Crate | What it does |
+|---|---|
+| `mm4-format` | Read and write `.met` methods and workspace configuration; command catalog and templates learned from real methods; `compat`, which checks a method against a workspace the way MM4 does |
+| `mm4-runner` | Runs methods: flow control, variables, lists, waits, sub-methods, with devices behind a trait and a simulation |
+| `theta-odm` | theta ODM modules (thetaTemp, thetaShake, thetaFlex) as a simulated device |
+| `gj-mcp` | The MCP server for agents |
+| `gj` | The command line |
+
+## The `gj` command
+
+```
+gj method FILE.met              show a method's steps
+gj workspace FOLDER             devices, worktables, methods
+gj check FOLDER                 read every workspace below FOLDER
+gj run FILE.met                 simulate a method (MM4-style log)
+gj run-all FOLDER               simulate every method
+gj compat FILE.met [--workspace WS] [--program-data DIR] [--fix NEW.met ...]
+                                will MM4 open it here? which steps are affected?
+gj compat-all WS [--against WS2]
+gj config-diff WS1 WS2          compare two instruments' Lynx.config
+gj lynx show|check WS           a workspace's instrument configuration
+gj lynx add-tool WS --from CONFIG --tool NAME[=NEW] --out COPY
+gj lynx add-labware COPY --from LIST.config --name NAME
+gj deploy COPY... --to MM4/Workspaces
+gj make-checks WS --out DIR     MM4 methods that test the runner's rules
+gj mcp                          the MCP server, on stdin/stdout
+```
+
+Workspace changes are always made in copies; `gj deploy` only writes folders gj
+made and moves old ones aside instead of deleting them.
+
+## Agents (MCP)
+
+`gj mcp` offers `open_workspace`, `list_methods`, `read_method`,
+`list_commands`, `describe_command`, `new_method`, `open_method`, `add_step`,
+`set_params`, `remove_step`, `set_enabled`, `check_method`, `simulate_method`
+and `save_method`. Steps are built from templates learned from real methods,
+so they have the command ids and parameters MM4 expects.
+
+Claude Code:
+
+```bash
+claude mcp add --scope user green-jeans -- gj mcp
+```
+
+## Building
+
+```bash
+cargo build --release
+cargo test
+```
+
+Tests that read real MM4 workspaces skip themselves when that data isn't present.
