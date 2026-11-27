@@ -48,6 +48,8 @@ enum Command {
     MakeChecks(checks::Args),
     /// Check a method against a workspace's instrument configuration, and fix a copy.
     Compat(compat::Args),
+    /// Check every method of one workspace against another, in one go.
+    CompatAll(compat::AllArgs),
     /// Compare two instrument configurations (e.g. two Lynx.config files).
     ConfigDiff(compat::DiffArgs),
     /// Look after a workspace's Lynx configuration (show, check).
@@ -86,6 +88,7 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
         Command::MakeChecks(args) => checks::make(&args),
         Command::Compat(args) => compat::run(&args),
         Command::ConfigDiff(args) => compat::diff(&args),
+        Command::CompatAll(args) => compat::all(&args),
         Command::Lynx(args) => compat::lynx(&args),
     }
 }

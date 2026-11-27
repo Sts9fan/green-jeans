@@ -390,3 +390,79 @@ pub fn lynx(args: &LynxArgs) -> CliResult<ExitCode> {
         }
     }
 }
+
+#[derive(clap::Args)]
+pub struct AllArgs {
+    /// Workspace whose methods to check.
+    methods_from: PathBuf,
+    /// Workspace to check them against (default: the same one).
+    #[arg(long)]
+    against: Option<PathBuf>,
+    /// Workspaces whose methods supply command ids (default: both above).
+    #[arg(long = "learn-from")]
+    learn_from: Vec<PathBuf>,
+    /// List every method, not just the ones with errors.
+    #[arg(long)]
+    all: bool,
+}
+
+/// `gj compat-all`: check every method of one workspace against another,
+/// reading everything once.
+pub fn all(args: &AllArgs) -> CliResult<ExitCode> {
+    let source = Workspace::read(&args.methods_from)?;
+    let target = match &args.against {
+        Some(a) => Workspace::read(a)?,
+        None => Workspace::read(&args.methods_from)?,
+    };
+    let (inst, _) = Instrument::read(&target);
+    let mut learned = Vec::new();
+    for f in &args.learn_from {
+        let mut folders = Vec::new();
+        crate::find_workspaces(f, 0, &mut folders)?;
+        learned.extend(folders.iter().filter_map(|f| Workspace::read(f).ok()));
+    }
+    let catalog = if learned.is_empty() {
+        CommandCatalog::from_workspaces([&source, &target])
+    } else {
+        CommandCatalog::from_workspaces(&learned)
+    };
+    let mut kinds: std::collections::BTreeMap<(String, String), Vec<String>> = Default::default();
+    let (mut fit, mut total) = (0, 0);
+    for mf in source.methods.iter().filter(|m| !m.archived) {
+        let Ok(m) = &mf.method else { continue };
+        total += 1;
+        let findings = compat::check(m, &target, &inst, &catalog);
+        let mut errors: Vec<(String, String)> = findings
+            .iter()
+            .filter(|f| f.level == Level::Error)
+            .map(|f| (f.what.to_owned(), f.name.clone()))
+            .collect();
+        errors.sort();
+        errors.dedup();
+        let name = mf.path.display().to_string();
+        if errors.is_empty() {
+            fit += 1;
+            if args.all {
+                println!("fits  {name}");
+            }
+        } else {
+            let summary: Vec<String> = errors.iter().map(|(w, n)| format!("{w} {n}")).collect();
+            println!("ERROR {name}: {}", summary.join(", "));
+            for e in errors {
+                kinds.entry(e).or_default().push(name.clone());
+            }
+        }
+    }
+    println!(
+        "\n{fit} of {total} methods from {} fit {} ({} command ids known)",
+        source.name,
+        target.name,
+        catalog.len()
+    );
+    let mut by_count: Vec<_> = kinds.into_iter().collect();
+    by_count.sort_by_key(|(_, v)| std::cmp::Reverse(v.len()));
+    for ((what, name), methods) in by_count {
+        println!("  {:3} methods: {what} {name}", methods.len());
+    }
+    Ok(ExitCode::SUCCESS)
+}
