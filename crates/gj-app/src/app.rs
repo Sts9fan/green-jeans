@@ -1,9 +1,13 @@
 //! The window: workspace bar, method list, step list, step editor, output.
 
+use crate::agent::{self, Agent, FromAgent, McpSetup};
 use crate::model::{self, Draft, Loaded, StepEdit};
 use eframe::egui::{self, Color32, RichText};
 use mm4_format::compat::Level;
+use serde_json::Value as Json;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::time::{Instant, SystemTime};
 
 const RED: Color32 = Color32::from_rgb(220, 70, 60);
 const AMBER: Color32 = Color32::from_rgb(220, 160, 40);
@@ -23,6 +27,90 @@ pub struct GreenJeans {
     /// Save a screenshot of the window to this file after a few frames, then close.
     screenshot: Option<PathBuf>,
     frames: u32,
+    chat: Chat,
+    ctx: Option<egui::Context>,
+}
+
+/// One line of the agent conversation.
+enum Entry {
+    You(String),
+    Agent(String),
+    Thought(String),
+    Tool {
+        id: String,
+        title: String,
+        status: String,
+    },
+    Note(String, bool),
+}
+
+/// A permission request: (request id, what, options as (id, name, kind)).
+type Ask = (Json, String, Vec<(String, String, String)>);
+
+/// The agent panel's state.
+struct Chat {
+    open: bool,
+    agent: Option<Agent>,
+    choice: usize,
+    custom: String,
+    entries: Vec<Entry>,
+    prompt: String,
+    busy: bool,
+    pending: Vec<Ask>,
+    /// Where the agent's green-jeans server writes its drafts.
+    draft_dir: PathBuf,
+    seen: BTreeMap<String, SystemTime>,
+    last_poll: Instant,
+    introduced: bool,
+}
+
+impl Chat {
+    fn new() -> Chat {
+        let draft_dir =
+            std::env::temp_dir().join(format!("green-jeans-drafts-{}", std::process::id()));
+        Chat {
+            open: false,
+            agent: None,
+            choice: 0,
+            custom: String::new(),
+            entries: Vec::new(),
+            prompt: String::new(),
+            busy: false,
+            pending: Vec::new(),
+            draft_dir,
+            seen: BTreeMap::new(),
+            last_poll: Instant::now(),
+            introduced: false,
+        }
+    }
+
+    fn note(&mut self, text: impl Into<String>, error: bool) {
+        self.entries.push(Entry::Note(text.into(), error));
+    }
+
+    /// The command for the chosen agent: (program, args).
+    fn command(&self) -> Result<(PathBuf, Vec<String>), String> {
+        if self.choice < agent::KNOWN.len() {
+            let (label, prog, args) = agent::KNOWN[self.choice];
+            let path = agent::find_program(prog)
+                .ok_or_else(|| format!("{label} isn't installed here ({prog} not found)"))?;
+            Ok((path, args.iter().map(|a| (*a).to_owned()).collect()))
+        } else {
+            let mut words = self.custom.split_whitespace();
+            let prog = words.next().ok_or("type the agent's command")?;
+            let path = agent::find_program(prog).ok_or_else(|| format!("{prog} not found"))?;
+            Ok((path, words.map(str::to_owned).collect()))
+        }
+    }
+}
+
+/// The gj program for the agent's MCP server: next to this app, else on PATH.
+fn gj_program() -> Option<PathBuf> {
+    std::env::current_exe()
+        .ok()
+        .and_then(|e| e.parent().map(|d| d.join("gj")))
+        .filter(|p| p.is_file())
+        .or_else(|| agent::find_program("gj"))
 }
 
 impl GreenJeans {
@@ -40,7 +128,10 @@ impl GreenJeans {
             method_filter: String::new(),
             screenshot: start.screenshot.clone(),
             frames: 0,
+            chat: Chat::new(),
+            ctx: None,
         };
+        app.chat.open = start.show_agent;
         if start.workspace.is_some() {
             app.open_workspace();
             if let Some(m) = start.method {
@@ -99,6 +190,357 @@ impl GreenJeans {
         }
     }
 
+    fn open_agent_draft(&mut self, name: &str) {
+        let Some(l) = &self.loaded else { return };
+        let path = self.chat.draft_dir.join(name);
+        let parsed = mm4_format::Method::read(&path).map_err(|e| e.to_string());
+        match parsed {
+            Ok(m) => {
+                let findings = l.check(&m);
+                let rel = PathBuf::from("agent").join(name);
+                let keep = self
+                    .draft
+                    .as_ref()
+                    .filter(|d| d.rel == rel)
+                    .and(self.selected);
+                self.draft = Some(Draft {
+                    method: m,
+                    rel,
+                    dirty: true,
+                    findings,
+                });
+                match keep {
+                    Some(i) => self.select_step(i),
+                    None => {
+                        self.selected = None;
+                        self.edit = None;
+                    }
+                }
+            }
+            Err(e) => self.status = format!("Couldn't read the agent's draft {name}: {e}"),
+        }
+    }
+
+    /// Pick up drafts the agent wrote; reload the one on screen if it changed.
+    fn poll_drafts(&mut self) {
+        if self.chat.last_poll.elapsed().as_millis() < 400 {
+            return;
+        }
+        self.chat.last_poll = Instant::now();
+        let Ok(entries) = std::fs::read_dir(&self.chat.draft_dir) else {
+            return;
+        };
+        let mut changed = Vec::new();
+        for e in entries.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') || !name.ends_with(".met") {
+                continue;
+            }
+            let Ok(modified) = e.metadata().and_then(|m| m.modified()) else {
+                continue;
+            };
+            if self.chat.seen.get(&name) != Some(&modified) {
+                self.chat.seen.insert(name.clone(), modified);
+                changed.push(name);
+            }
+        }
+        for name in changed {
+            let showing = self
+                .draft
+                .as_ref()
+                .is_some_and(|d| d.rel == PathBuf::from("agent").join(&name));
+            if showing || self.draft.is_none() {
+                self.open_agent_draft(&name);
+            }
+        }
+    }
+
+    fn start_agent(&mut self) {
+        let Some(l) = &self.loaded else {
+            self.chat
+                .note("Open a workspace first: the agent works on it.", true);
+            return;
+        };
+        let Some(gj) = gj_program() else {
+            self.chat.note(
+                "gj isn't installed (needed for the agent's green-jeans tools).",
+                true,
+            );
+            return;
+        };
+        let (program, args) = match self.chat.command() {
+            Ok(c) => c,
+            Err(e) => {
+                self.chat.note(e, true);
+                return;
+            }
+        };
+        let pd = self.program_data_text.trim();
+        let setup = McpSetup {
+            gj,
+            workspace: l.ws.folder.clone(),
+            program_data: (!pd.is_empty()).then(|| PathBuf::from(pd)),
+            learn_from: l.ws.folder.parent().map(std::path::Path::to_path_buf),
+            draft_dir: self.chat.draft_dir.clone(),
+        };
+        let _ = std::fs::create_dir_all(&self.chat.draft_dir);
+        let ctx = self.ctx.clone();
+        match Agent::start(&program, &args, &l.ws.folder, &setup, move || {
+            if let Some(c) = &ctx {
+                c.request_repaint();
+            }
+        }) {
+            Ok(a) => {
+                self.chat
+                    .note(format!("Starting {}…", program.display()), false);
+                self.chat.agent = Some(a);
+                self.chat.introduced = false;
+            }
+            Err(e) => self.chat.note(e, true),
+        }
+    }
+
+    fn agent_events(&mut self) {
+        let mut events = Vec::new();
+        if let Some(a) = &self.chat.agent {
+            while let Ok(e) = a.events.try_recv() {
+                events.push(e);
+            }
+        }
+        for e in events {
+            match e {
+                FromAgent::Ready { agent } => self.chat.note(
+                    format!("{agent} is ready, with the green-jeans tools on this workspace."),
+                    false,
+                ),
+                FromAgent::Text(t) => match self.chat.entries.last_mut() {
+                    Some(Entry::Agent(s)) => s.push_str(&t),
+                    _ => self.chat.entries.push(Entry::Agent(t)),
+                },
+                FromAgent::Thought(t) => match self.chat.entries.last_mut() {
+                    Some(Entry::Thought(s)) => s.push_str(&t),
+                    _ => self.chat.entries.push(Entry::Thought(t)),
+                },
+                FromAgent::Tool { id, title, status } => {
+                    let existing = self.chat.entries.iter_mut().rev().find_map(|e| match e {
+                        Entry::Tool {
+                            id: i,
+                            title: t,
+                            status: s,
+                        } if *i == id => Some((t, s)),
+                        _ => None,
+                    });
+                    match existing {
+                        Some((t, s)) => {
+                            if !title.is_empty() {
+                                *t = title;
+                            }
+                            if !status.is_empty() {
+                                *s = status;
+                            }
+                        }
+                        None => self.chat.entries.push(Entry::Tool { id, title, status }),
+                    }
+                }
+                FromAgent::Permission {
+                    request,
+                    title,
+                    options,
+                } => self.chat.pending.push((request, title, options)),
+                FromAgent::TurnEnded(reason) => {
+                    self.chat.busy = false;
+                    if reason != "end_turn" {
+                        self.chat.note(format!("(stopped: {reason})"), false);
+                    }
+                }
+                FromAgent::Error(e) => {
+                    self.chat.busy = false;
+                    self.chat.note(e, true);
+                }
+                FromAgent::Exited(tail) => {
+                    self.chat.busy = false;
+                    self.chat.agent = None;
+                    self.chat.pending.clear();
+                    let more = if tail.is_empty() {
+                        String::new()
+                    } else {
+                        format!(":\n{tail}")
+                    };
+                    self.chat.note(format!("The agent stopped{more}"), true);
+                }
+            }
+        }
+    }
+
+    fn send_prompt(&mut self) {
+        let text = self.chat.prompt.trim().to_owned();
+        if text.is_empty() {
+            return;
+        }
+        let Some(a) = &self.chat.agent else { return };
+        // The first message says what the agent is working with.
+        let full = if self.chat.introduced {
+            text.clone()
+        } else {
+            let ws = self
+                .loaded
+                .as_ref()
+                .map(|l| format!("{} ({})", l.ws.name, l.ws.folder.display()))
+                .unwrap_or_default();
+            format!(
+                "You are helping build Method Manager 4 (MM4) methods with the green-jeans MCP tools. \
+                 The workspace {ws} is already open in them. Use list_commands and describe_command, build \
+                 with new_method/open_method and add_step/set_params, and run check_method and \
+                 simulate_method. Your drafts appear live in the user's Green Jeans window. Don't call \
+                 save_method unless the user asks.\n\n{text}"
+            )
+        };
+        match a.prompt(&full) {
+            Ok(()) => {
+                self.chat.introduced = true;
+                self.chat.entries.push(Entry::You(text));
+                self.chat.prompt.clear();
+                self.chat.busy = true;
+            }
+            Err(e) => self.chat.note(e, true),
+        }
+    }
+
+    fn agent_panel(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Agent");
+        ui.horizontal(|ui| {
+            let running = self.chat.agent.is_some();
+            ui.add_enabled_ui(!running, |ui| {
+                let names: Vec<&str> = agent::KNOWN
+                    .iter()
+                    .map(|k| k.0)
+                    .chain(["Custom…"])
+                    .collect();
+                egui::ComboBox::from_id_salt("agent-choice")
+                    .selected_text(names.get(self.chat.choice).copied().unwrap_or("Custom…"))
+                    .show_ui(ui, |ui| {
+                        for (i, n) in names.iter().enumerate() {
+                            let installed = agent::KNOWN
+                                .get(i)
+                                .is_none_or(|k| agent::find_program(k.1).is_some());
+                            let text = if installed {
+                                (*n).to_owned()
+                            } else {
+                                format!("{n} (not installed)")
+                            };
+                            ui.selectable_value(&mut self.chat.choice, i, text);
+                        }
+                    });
+            });
+            if running {
+                if ui.button("Stop").clicked() {
+                    self.chat.agent = None;
+                    self.chat.busy = false;
+                    self.chat.pending.clear();
+                    self.chat.note("Agent stopped.", false);
+                }
+            } else if ui.button("Start").clicked() {
+                self.start_agent();
+            }
+        });
+        if self.chat.choice >= agent::KNOWN.len() && self.chat.agent.is_none() {
+            ui.add(
+                egui::TextEdit::singleline(&mut self.chat.custom)
+                    .hint_text("ACP agent command, e.g. my-agent --acp"),
+            );
+        }
+        ui.separator();
+        let mut answer: Option<(usize, Option<String>)> = None;
+        let height = ui.available_height() - 110.0;
+        egui::ScrollArea::vertical()
+            .id_salt("chat")
+            .max_height(height.max(80.0))
+            .stick_to_bottom(true)
+            .show(ui, |ui| {
+                for e in &self.chat.entries {
+                    match e {
+                        Entry::You(t) => {
+                            ui.label(RichText::new(format!("You: {t}")).strong());
+                        }
+                        Entry::Agent(t) => {
+                            ui.label(t.as_str());
+                        }
+                        Entry::Thought(t) => {
+                            ui.label(RichText::new(t.as_str()).italics().weak().small());
+                        }
+                        Entry::Tool { title, status, .. } => {
+                            let mark = match status.as_str() {
+                                "completed" => RichText::new("✓").color(GREEN),
+                                "failed" => RichText::new("✗").color(RED),
+                                _ => RichText::new("…").color(AMBER),
+                            };
+                            ui.horizontal(|ui| {
+                                ui.label(mark);
+                                ui.label(RichText::new(title.as_str()).monospace().small());
+                            });
+                        }
+                        Entry::Note(t, err) => {
+                            let rt = RichText::new(t.as_str()).small();
+                            ui.label(if *err { rt.color(RED) } else { rt.weak() });
+                        }
+                    }
+                }
+                for (i, (_, title, options)) in self.chat.pending.iter().enumerate() {
+                    egui::Frame::group(ui.style()).show(ui, |ui| {
+                        ui.label(RichText::new(format!("Allow: {title}?")).color(AMBER));
+                        ui.horizontal_wrapped(|ui| {
+                            for (id, name, _) in options {
+                                if ui.button(name.as_str()).clicked() {
+                                    answer = Some((i, Some(id.clone())));
+                                }
+                            }
+                            if options.is_empty() && ui.button("Dismiss").clicked() {
+                                answer = Some((i, None));
+                            }
+                        });
+                    });
+                }
+            });
+        if let Some((i, option)) = answer {
+            if i < self.chat.pending.len() {
+                let (request, _, _) = self.chat.pending.remove(i);
+                if let Some(a) = &self.chat.agent {
+                    if let Err(e) = a.answer(&request, option.as_deref()) {
+                        self.chat.note(e, true);
+                    }
+                }
+            }
+        }
+        ui.separator();
+        let ready = self.chat.agent.is_some();
+        let edit = ui.add_enabled(
+            ready,
+            egui::TextEdit::multiline(&mut self.chat.prompt)
+                .desired_rows(3)
+                .desired_width(f32::INFINITY)
+                .hint_text("e.g. Make a method that asks how many plates, then loops over them…"),
+        );
+        let enter = edit.has_focus()
+            && ui.input(|i| i.key_pressed(egui::Key::Enter) && i.modifiers.command);
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(ready && !self.chat.busy, egui::Button::new("Send (⌘↵)"))
+                .clicked()
+                || (enter && !self.chat.busy)
+            {
+                self.send_prompt();
+            }
+            if self.chat.busy {
+                ui.spinner();
+                if ui.button("Cancel").clicked() {
+                    if let Some(a) = &self.chat.agent {
+                        let _ = a.cancel();
+                    }
+                }
+            }
+        });
+    }
+
     fn recheck(&mut self) {
         if let (Some(l), Some(d)) = (&self.loaded, &mut self.draft) {
             d.findings = l.check(&d.method);
@@ -148,6 +590,19 @@ impl GreenJeans {
             if ui.button("Open").clicked() {
                 self.open_workspace();
             }
+            ui.separator();
+            let label = if self.chat.agent.is_some() {
+                "Agent ●"
+            } else {
+                "Agent"
+            };
+            if ui
+                .selectable_label(self.chat.open, label)
+                .on_hover_text("Build methods with an AI agent")
+                .clicked()
+            {
+                self.chat.open = !self.chat.open;
+            }
         });
     }
 
@@ -161,6 +616,25 @@ impl GreenJeans {
             ui.label(RichText::new(format!("{} · {}", d.name, d.class_name)).small());
         }
         ui.separator();
+        let mut open_draft = None;
+        if !self.chat.seen.is_empty() {
+            ui.label(RichText::new("Agent drafts").strong());
+            let current = self.draft.as_ref().map(|d| d.rel.clone());
+            for name in self.chat.seen.keys() {
+                let rel = PathBuf::from("agent").join(name);
+                if ui
+                    .selectable_label(current.as_ref() == Some(&rel), format!("✎ {name}"))
+                    .clicked()
+                {
+                    open_draft = Some(name.clone());
+                }
+            }
+            ui.separator();
+        }
+        if let Some(name) = open_draft {
+            self.open_agent_draft(&name);
+            return;
+        }
         ui.add(egui::TextEdit::singleline(&mut self.method_filter).hint_text("Filter methods"));
         let filter = self.method_filter.to_lowercase();
         let current = self.draft.as_ref().map(|d| d.rel.clone());
@@ -237,33 +711,31 @@ impl GreenJeans {
         ui.separator();
         let indents = model::indents(&d.method);
         let mut clicked = None;
-        egui::ScrollArea::vertical()
-            .id_salt("steps")
-            .show(ui, |ui| {
-                for (i, s) in d.method.steps.iter().enumerate() {
-                    let worst = d.worst_at(i);
-                    let mut text = format!(
-                        "{:>4}  {}{}   · {}",
-                        i,
-                        "    ".repeat(indents.get(i).copied().unwrap_or(0)),
-                        s.command_name,
-                        l.device_name(s)
-                    );
-                    if !s.enabled {
-                        text.push_str("  (disabled)");
-                    }
-                    let mut rt = RichText::new(text).monospace();
-                    rt = match (worst, s.enabled) {
-                        (Some(Level::Error), _) => rt.color(RED),
-                        (Some(Level::Warning), _) => rt.color(AMBER),
-                        (_, false) => rt.weak(),
-                        _ => rt,
-                    };
-                    if ui.selectable_label(self.selected == Some(i), rt).clicked() {
-                        clicked = Some(i);
-                    }
+        egui::ScrollArea::both().id_salt("steps").show(ui, |ui| {
+            for (i, s) in d.method.steps.iter().enumerate() {
+                let worst = d.worst_at(i);
+                let mut text = format!(
+                    "{:>4}  {}{}   · {}",
+                    i,
+                    "    ".repeat(indents.get(i).copied().unwrap_or(0)),
+                    s.command_name,
+                    l.device_name(s)
+                );
+                if !s.enabled {
+                    text.push_str("  (disabled)");
                 }
-            });
+                let mut rt = RichText::new(text).monospace();
+                rt = match (worst, s.enabled) {
+                    (Some(Level::Error), _) => rt.color(RED),
+                    (Some(Level::Warning), _) => rt.color(AMBER),
+                    (_, false) => rt.weak(),
+                    _ => rt,
+                };
+                if ui.selectable_label(self.selected == Some(i), rt).clicked() {
+                    clicked = Some(i);
+                }
+            }
+        });
         if let Some(i) = clicked {
             self.select_step(i);
         }
@@ -486,6 +958,16 @@ fn write_bmp(path: &std::path::Path, image: &egui::ColorImage) -> std::io::Resul
 
 impl eframe::App for GreenJeans {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        if self.ctx.is_none() {
+            self.ctx = Some(ui.ctx().clone());
+        }
+        self.agent_events();
+        self.poll_drafts();
+        if self.chat.agent.is_some() {
+            // Keep looking for draft changes while an agent works.
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(500));
+        }
         if let Some(path) = self.screenshot.clone() {
             self.frames += 1;
             ui.ctx().request_repaint();
@@ -523,9 +1005,17 @@ impl eframe::App for GreenJeans {
             .show(ui, |ui| {
                 self.method_list(ui);
             });
+        if self.chat.open {
+            egui::Panel::right("agent")
+                .resizable(true)
+                .default_size(340.0)
+                .show(ui, |ui| {
+                    self.agent_panel(ui);
+                });
+        }
         egui::Panel::right("step")
             .resizable(true)
-            .default_size(420.0)
+            .default_size(360.0)
             .show(ui, |ui| {
                 self.step_editor(ui);
             });

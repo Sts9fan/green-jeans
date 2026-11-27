@@ -15,6 +15,7 @@ mm4-runner.workspace = true
 theta-odm.workspace = true
 eframe = "0.37"
 rfd = "0.18"
+serde_json.workspace = true
 
 [lints]
 workspace = true

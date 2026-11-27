@@ -1357,6 +1357,7 @@ dependencies = [
  "mm4-format",
  "mm4-runner",
  "rfd",
+ "serde_json",
  "theta-odm",
 ]
 

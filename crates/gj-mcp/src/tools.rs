@@ -37,6 +37,29 @@ struct Draft {
 pub struct Session {
     open: Option<Open>,
     drafts: BTreeMap<String, Draft>,
+    /// When set, every draft is written here as `<name>.met` whenever it
+    /// changes, so an app can show it live (GJ_DRAFT_DIR).
+    pub draft_dir: Option<PathBuf>,
+}
+
+/// A draft name as a safe file name.
+fn file_name(name: &str) -> String {
+    let clean: String = name
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || " -_.()".contains(c) {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let clean = clean.trim().trim_start_matches('.').to_owned();
+    if clean.is_empty() {
+        "draft".into()
+    } else {
+        clean
+    }
 }
 
 fn schema(props: Json, required: &[&str]) -> Json {
@@ -203,8 +226,46 @@ impl Session {
             .ok_or_else(|| "no workspace open; call open_workspace first".into())
     }
 
-    /// Run one tool.
+    /// Run one tool; drafts it changed are published to `draft_dir`.
     pub fn call(&mut self, name: &str, args: &Json) -> ToolResult {
+        let result = self.run_tool(name, args);
+        if result.is_ok() {
+            let changed = match name {
+                "new_method" | "open_method" => args
+                    .get("name")
+                    .or_else(|| args.get("path"))
+                    .and_then(Json::as_str),
+                "add_step" | "set_params" | "remove_step" | "set_enabled" | "save_method" => {
+                    args.get("method").and_then(Json::as_str)
+                }
+                _ => None,
+            };
+            if let Some(n) = changed {
+                self.publish(n);
+            }
+        }
+        result
+    }
+
+    /// Write a draft to `draft_dir` (best effort: the tool already succeeded).
+    fn publish(&self, name: &str) {
+        let Some(dir) = &self.draft_dir else { return };
+        let key = if self.drafts.contains_key(name) {
+            name.to_owned()
+        } else {
+            name.trim_end_matches(".met").to_owned()
+        };
+        let Some(d) = self.drafts.get(&key) else {
+            return;
+        };
+        let _ = std::fs::create_dir_all(dir);
+        let tmp = dir.join(format!(".{}.tmp", file_name(&key)));
+        if std::fs::write(&tmp, d.method.to_bytes()).is_ok() {
+            let _ = std::fs::rename(&tmp, dir.join(format!("{}.met", file_name(&key))));
+        }
+    }
+
+    fn run_tool(&mut self, name: &str, args: &Json) -> ToolResult {
         match name {
             "open_workspace" => self.open_workspace(args),
             "list_methods" => self.list_methods(),

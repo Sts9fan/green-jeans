@@ -32,6 +32,19 @@ wrong with it and edit its parameters. Check, Simulate and Save as… (saving
 keeps a `.met.bak` of anything it replaces). `--screenshot OUT.bmp` saves an
 image of the window and closes.
 
+### Agent panel
+
+Click **Agent**, pick an agent (Claude Code via `claude-agent-acp`, Codex via
+`codex-acp`, Gemini CLI, OpenCode, or any ACP command) and Start. The app talks
+to it over ACP and gives it the green-jeans MCP server with the open workspace
+already loaded. Ask for a method in plain words; tool calls and permission
+requests show in the panel, and the agent's drafts appear under "Agent drafts"
+and update live as it edits them. Open one to check, simulate, adjust and save it.
+
+`green-jeans WORKSPACE --agent-run "PROMPT"` runs one request through Claude Code
+without the window (green-jeans tools allowed, anything else refused) and
+prints what happened.
+
 ## The `gj` command
 
 ```

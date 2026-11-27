@@ -19,7 +19,8 @@ const PROTOCOLS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 const MAX_LINE: usize = 16 * 1024 * 1024;
 
 const INSTRUCTIONS: &str =
-    "Green Jeans builds Method Manager 4 (MM4) methods. Start with open_workspace \
+    "Green Jeans builds Method Manager 4 (MM4) methods. A workspace may already be open \
+(list_methods tells you); otherwise start with open_workspace \
 (the workspace folder, plus its ProgramData folder if you have it). list_commands shows what each \
 device can do; describe_command gives a command's parameters, types, usual values and examples, \
 learned from real methods, so steps you add are shaped exactly as MM4 writes them. Build with \
@@ -33,6 +34,27 @@ pub fn serve() -> std::io::Result<()> {
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout().lock();
     let mut session = Session::default();
+    session.draft_dir = std::env::var_os("GJ_DRAFT_DIR").map(std::path::PathBuf::from);
+    // An app that starts us can open its workspace for the agent.
+    if let Some(ws) = std::env::var_os("GJ_WORKSPACE") {
+        let split = |v: &str| -> Vec<String> {
+            std::env::var_os(v)
+                .map(|p| {
+                    std::env::split_paths(&p)
+                        .map(|p| p.to_string_lossy().into_owned())
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let args = json!({
+            "path": ws.to_string_lossy(),
+            "program_data": split("GJ_PROGRAM_DATA"),
+            "learn_from": split("GJ_LEARN_FROM"),
+        });
+        if let Err(e) = session.call("open_workspace", &args) {
+            eprintln!("green-jeans: couldn't open {}: {e}", ws.to_string_lossy());
+        }
+    }
     let mut line = String::new();
     let mut reader = stdin.lock();
     loop {
