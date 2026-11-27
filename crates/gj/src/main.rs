@@ -4,6 +4,7 @@
 
 mod checks;
 mod compat;
+mod lynx_edit;
 mod simulate;
 
 use clap::{Parser, Subcommand};

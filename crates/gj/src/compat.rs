@@ -301,6 +301,8 @@ enum LynxCommand {
         #[arg(long, default_value = "Lynx")]
         device: String,
     },
+    /// Copy a workspace and add tools (heads) to the copy from another config.
+    AddTool(crate::lynx_edit::AddToolArgs),
     /// Show what a workspace's Lynx configuration defines.
     Show {
         workspace: PathBuf,
@@ -312,6 +314,7 @@ enum LynxCommand {
 /// `gj lynx`: look after a workspace's Lynx configuration.
 pub fn lynx(args: &LynxArgs) -> CliResult<ExitCode> {
     match &args.command {
+        LynxCommand::AddTool(a) => crate::lynx_edit::add_tool(a),
         LynxCommand::Check { workspace, device } => {
             let ws = Workspace::read(workspace)?;
             let findings = compat::check_device_config(&ws, device);

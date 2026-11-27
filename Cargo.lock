@@ -105,6 +105,7 @@ dependencies = [
  "clap",
  "mm4-format",
  "mm4-runner",
+ "roxmltree",
  "serde_json",
  "theta-odm",
 ]
