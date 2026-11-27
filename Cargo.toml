@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/mm4-format", "crates/gj", "crates/mm4-runner", "crates/theta-odm"]
+members = ["crates/mm4-format", "crates/gj", "crates/mm4-runner", "crates/theta-odm", "crates/gj-mcp"]
 
 [workspace.package]
 version = "0.1.0"
@@ -11,6 +11,7 @@ publish = false
 mm4-format = { path = "crates/mm4-format" }
 mm4-runner = { path = "crates/mm4-runner" }
 theta-odm = { path = "crates/theta-odm" }
+gj-mcp = { path = "crates/gj-mcp" }
 roxmltree = "0.21"
 thiserror = "2"
 serde = { version = "1", features = ["derive"] }

@@ -1,0 +1,16 @@
+[package]
+name = "gj-mcp"
+description = "Green Jeans MCP server: tools for agents to build, check and simulate MM4 methods"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+mm4-format.workspace = true
+mm4-runner.workspace = true
+theta-odm.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

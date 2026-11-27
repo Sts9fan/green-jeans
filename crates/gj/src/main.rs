@@ -56,6 +56,8 @@ enum Command {
     Lynx(compat::LynxArgs),
     /// Put gj's workspace copies into MM4's Workspaces folder (never touches your own).
     Deploy(lynx_edit::DeployArgs),
+    /// Run the Green Jeans MCP server on stdin/stdout, for agents.
+    Mcp,
 }
 
 fn main() -> ExitCode {
@@ -93,6 +95,10 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
         Command::CompatAll(args) => compat::all(&args),
         Command::Lynx(args) => compat::lynx(&args),
         Command::Deploy(args) => lynx_edit::deploy(&args),
+        Command::Mcp => {
+            gj_mcp::serve()?;
+            Ok(ExitCode::SUCCESS)
+        }
     }
 }
 

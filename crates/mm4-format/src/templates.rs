@@ -1,0 +1,285 @@
+//! What each command looks like, learned from methods MM4 wrote: its
+//! command id, every parameter in MM4's order with its type, and real
+//! example values. Building a step from a template gives MM4 exactly the
+//! shape it expects.
+
+use crate::method::{Parameter, Step};
+use crate::value::Value;
+use crate::workspace::Workspace;
+use serde::Serialize;
+use std::collections::BTreeMap;
+
+/// One parameter of a command.
+#[derive(Debug, Clone, Serialize)]
+pub struct ParamTemplate {
+    pub key: String,
+    /// .NET type MM4 writes, e.g. `System.Double, mscorlib`; `None` for `<Null/>`.
+    pub type_name: Option<String>,
+    /// The most common value in our methods (the default for new steps).
+    pub default: Option<String>,
+    /// Up to five other values seen.
+    pub examples: Vec<String>,
+    /// How many steps of this command have the parameter.
+    pub seen: usize,
+}
+
+/// A command as our methods use it.
+#[derive(Debug, Clone, Serialize)]
+pub struct CommandTemplate {
+    /// As MM4 shows it, e.g. `Aspirate(VVP96)` or `If`.
+    pub command_name: String,
+    /// Device class: `Core`, `Liquid Handler Device`, `theta ODM`, …
+    pub class_name: String,
+    pub command_id: String,
+    /// Whether steps repeat the id as a `VID` parameter.
+    pub has_vid: bool,
+    pub has_estimate_time: bool,
+    /// How many steps in our methods use it.
+    pub uses: usize,
+    /// In MM4's order (the order of the most complete example).
+    pub params: Vec<ParamTemplate>,
+    /// Parameters repeated per well (A01.volume …): the pattern, e.g. `<well>.volume`.
+    pub per_well: Vec<String>,
+    /// The most complete real step, used as the pattern for new ones.
+    #[serde(skip)]
+    pub example: Option<Step>,
+}
+
+/// Every command template, by (device class, command name).
+#[derive(Debug, Clone, Default)]
+pub struct Templates {
+    pub commands: BTreeMap<(String, String), CommandTemplate>,
+}
+
+fn is_well_key(key: &str) -> Option<&str> {
+    let (well, rest) = key.split_once('.')?;
+    let b = well.as_bytes();
+    (b.len() == 3 && b[0].is_ascii_uppercase() && b[1].is_ascii_digit() && b[2].is_ascii_digit())
+        .then_some(rest)
+}
+
+struct Acc {
+    command_id: String,
+    has_vid: bool,
+    has_estimate_time: bool,
+    uses: usize,
+    order: Vec<String>,
+    types: BTreeMap<String, Option<String>>,
+    values: BTreeMap<String, BTreeMap<String, usize>>,
+    seen: BTreeMap<String, usize>,
+    per_well: Vec<String>,
+    example: Option<Step>,
+}
+
+impl Templates {
+    /// Learn from every readable, current method in these workspaces.
+    pub fn learn<'a>(workspaces: impl IntoIterator<Item = &'a Workspace>) -> Templates {
+        let mut acc: BTreeMap<(String, String), Acc> = BTreeMap::new();
+        for ws in workspaces {
+            for mf in ws.methods.iter().filter(|m| !m.archived) {
+                let Ok(m) = &mf.method else { continue };
+                for s in &m.steps {
+                    let Some(device) = ws.device(&s.device_id) else {
+                        continue;
+                    };
+                    let key = (device.class_name.clone(), s.command_name.clone());
+                    let a = acc.entry(key).or_insert_with(|| Acc {
+                        command_id: s.command_id.to_lowercase(),
+                        has_vid: false,
+                        has_estimate_time: false,
+                        uses: 0,
+                        order: Vec::new(),
+                        types: BTreeMap::new(),
+                        values: BTreeMap::new(),
+                        seen: BTreeMap::new(),
+                        per_well: Vec::new(),
+                        example: None,
+                    });
+                    if a.example
+                        .as_ref()
+                        .is_none_or(|e| s.parameters.len() > e.parameters.len())
+                    {
+                        a.example = Some(s.clone());
+                    }
+                    a.uses += 1;
+                    a.has_estimate_time |= s.estimate_time.is_some();
+                    let mut keys = Vec::new();
+                    for p in &s.parameters {
+                        if p.key == "VID" {
+                            a.has_vid = true;
+                            continue;
+                        }
+                        if let Some(rest) = is_well_key(&p.key) {
+                            let pattern = format!("<well>.{rest}");
+                            if !a.per_well.contains(&pattern) {
+                                a.per_well.push(pattern);
+                            }
+                            continue;
+                        }
+                        keys.push(p.key.clone());
+                        *a.seen.entry(p.key.clone()).or_default() += 1;
+                        let ty = p.value.as_ref().map(|v| v.type_name().to_owned());
+                        a.types.entry(p.key.clone()).or_insert(ty);
+                        if let Some(v) = &p.value {
+                            *a.values
+                                .entry(p.key.clone())
+                                .or_default()
+                                .entry(v.raw())
+                                .or_default() += 1;
+                        }
+                    }
+                    // Keep the longest key order seen: MM4 writes them all, in one order.
+                    if keys.len() > a.order.len() {
+                        a.order = keys;
+                    }
+                }
+            }
+        }
+        let commands = acc
+            .into_iter()
+            .map(|((class, name), a)| {
+                let mut order = a.order.clone();
+                for k in a.seen.keys() {
+                    if !order.contains(k) {
+                        order.push(k.clone());
+                    }
+                }
+                let params = order
+                    .iter()
+                    .map(|k| {
+                        let mut vals: Vec<(&String, &usize)> = a
+                            .values
+                            .get(k)
+                            .map(|v| v.iter().collect())
+                            .unwrap_or_default();
+                        vals.sort_by(|x, y| y.1.cmp(x.1));
+                        let default = vals.first().map(|(v, _)| (*v).clone());
+                        let examples = vals
+                            .iter()
+                            .skip(1)
+                            .take(5)
+                            .map(|(v, _)| (*v).clone())
+                            .collect();
+                        ParamTemplate {
+                            key: k.clone(),
+                            type_name: a.types.get(k).cloned().flatten(),
+                            default,
+                            examples,
+                            seen: a.seen.get(k).copied().unwrap_or(0),
+                        }
+                    })
+                    .collect();
+                (
+                    (class.clone(), name.clone()),
+                    CommandTemplate {
+                        command_name: name,
+                        class_name: class,
+                        command_id: a.command_id,
+                        has_vid: a.has_vid,
+                        has_estimate_time: a.has_estimate_time,
+                        uses: a.uses,
+                        params,
+                        per_well: a.per_well,
+                        example: a.example,
+                    },
+                )
+            })
+            .collect();
+        Templates { commands }
+    }
+
+    pub fn get(&self, class_name: &str, command_name: &str) -> Option<&CommandTemplate> {
+        self.commands
+            .get(&(class_name.to_owned(), command_name.to_owned()))
+    }
+
+    /// Templates for one device class.
+    pub fn for_class<'a>(
+        &'a self,
+        class_name: &'a str,
+    ) -> impl Iterator<Item = &'a CommandTemplate> {
+        self.commands
+            .values()
+            .filter(move |t| t.class_name == class_name)
+    }
+}
+
+impl CommandTemplate {
+    /// A new step on `device_id`, shaped like the most complete real step:
+    /// its full parameter list (per-well ones included), ordinary parameters
+    /// at their usual values, then `values` (key -> text) applied with each
+    /// parameter's own type. Unknown keys are an error, so a typo can't slip
+    /// into a method.
+    pub fn build(&self, device_id: &str, values: &[(String, String)]) -> Result<Step, String> {
+        let example = self
+            .example
+            .as_ref()
+            .ok_or_else(|| format!("no example step for {}", self.command_name))?;
+        for (k, _) in values {
+            if k == "VID" || !example.parameters.iter().any(|p| &p.key == k) {
+                let keys: Vec<&str> = self.params.iter().map(|p| p.key.as_str()).collect();
+                let wells = if self.per_well.is_empty() {
+                    String::new()
+                } else {
+                    format!(" (and per well: {})", self.per_well.join(", "))
+                };
+                return Err(format!(
+                    "{} has no parameter {k:?}; it has: {}{wells}",
+                    self.command_name,
+                    keys.join(", ")
+                ));
+            }
+        }
+        let mut parameters = Vec::with_capacity(example.parameters.len());
+        for p in &example.parameters {
+            let ty = p.value.as_ref().map(|v| v.type_name().to_owned());
+            let given = values
+                .iter()
+                .find(|(k, _)| k == &p.key)
+                .map(|(_, v)| v.clone());
+            let value = if p.key == "VID" {
+                Some(Value::Guid(self.command_id.clone()))
+            } else if let Some(raw) = given {
+                match &ty {
+                    None => Some(Value::Text(raw)),
+                    Some(ty) => {
+                        let v = Value::parse(Some(ty), &raw);
+                        if let Value::Unparsed { .. } = v {
+                            return Err(format!(
+                                "{}: {raw:?} is not a valid {ty} for {}",
+                                self.command_name, p.key
+                            ));
+                        }
+                        Some(v)
+                    }
+                }
+            } else if is_well_key(&p.key).is_some() {
+                p.value.clone()
+            } else {
+                // The usual value for this parameter, in its type.
+                let usual = self
+                    .params
+                    .iter()
+                    .find(|t| t.key == p.key)
+                    .and_then(|t| t.default.clone());
+                match (&ty, usual) {
+                    (Some(ty), Some(raw)) => Some(Value::parse(Some(ty), &raw)),
+                    _ => p.value.clone(),
+                }
+            };
+            parameters.push(Parameter {
+                key: p.key.clone(),
+                value,
+            });
+        }
+        Ok(Step {
+            device_id: device_id.to_owned(),
+            command_id: self.command_id.clone(),
+            command_name: self.command_name.clone(),
+            enabled: true,
+            estimate_time: example.estimate_time.map(|_| 0.0),
+            parameters,
+            other: example.other.clone(),
+        })
+    }
+}

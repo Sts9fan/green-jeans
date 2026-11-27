@@ -103,9 +103,21 @@ name = "gj"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "gj-mcp",
  "mm4-format",
  "mm4-runner",
  "roxmltree",
+ "serde_json",
+ "theta-odm",
+]
+
+[[package]]
+name = "gj-mcp"
+version = "0.1.0"
+dependencies = [
+ "mm4-format",
+ "mm4-runner",
+ "serde",
  "serde_json",
  "theta-odm",
 ]
