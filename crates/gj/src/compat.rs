@@ -147,6 +147,10 @@ pub fn run(args: &Args) -> CliResult<ExitCode> {
 }
 
 fn print_findings(findings: &[Finding], all: bool) {
+    print_findings_as(findings, all, "layout");
+}
+
+fn print_findings_as(findings: &[Finding], all: bool, unplaced: &str) {
     let count = |l| findings.iter().filter(|f| f.level == l).count();
     println!(
         "  {} error(s), {} warning(s), {} note(s)",
@@ -175,7 +179,7 @@ fn print_findings(findings: &[Finding], all: bool) {
             Level::Note => "note ",
         };
         let at = match steps.as_slice() {
-            [None] | [] => "layout".to_owned(),
+            [None] | [] => unplaced.to_owned(),
             [Some(s)] => format!("step {s}"),
             many => {
                 let nums: Vec<String> = many.iter().flatten().map(usize::to_string).collect();
@@ -280,4 +284,106 @@ pub fn diff(args: &DiffArgs) -> CliResult<ExitCode> {
         diffs.len() - structural
     );
     Ok(ExitCode::SUCCESS)
+}
+
+#[derive(clap::Args)]
+pub struct LynxArgs {
+    #[command(subcommand)]
+    command: LynxCommand,
+}
+
+#[derive(clap::Subcommand)]
+enum LynxCommand {
+    /// Check a workspace's Lynx configuration for problems.
+    Check {
+        workspace: PathBuf,
+        /// The device whose config to check.
+        #[arg(long, default_value = "Lynx")]
+        device: String,
+    },
+    /// Show what a workspace's Lynx configuration defines.
+    Show {
+        workspace: PathBuf,
+        #[arg(long, default_value = "Lynx")]
+        device: String,
+    },
+}
+
+/// `gj lynx`: look after a workspace's Lynx configuration.
+pub fn lynx(args: &LynxArgs) -> CliResult<ExitCode> {
+    match &args.command {
+        LynxCommand::Check { workspace, device } => {
+            let ws = Workspace::read(workspace)?;
+            let findings = compat::check_device_config(&ws, device);
+            println!("{device}.config in workspace {}", ws.name);
+            print_findings_as(&findings, true, "config");
+            let errors = findings.iter().filter(|f| f.level == Level::Error).count();
+            Ok(if errors == 0 {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            })
+        }
+        LynxCommand::Show { workspace, device } => {
+            let ws = Workspace::read(workspace)?;
+            let (inst, problems) = Instrument::read(&ws);
+            for p in problems {
+                println!("could not read {p}");
+            }
+            let in_ws = ws.devices.iter().find(|d| &d.name == device);
+            println!(
+                "{device} in workspace {}: {}",
+                ws.name,
+                in_ws
+                    .map(|d| format!("device {} ({})", d.id, d.class_name))
+                    .unwrap_or_else(|| "NOT in Workspace.config".into())
+            );
+            let path = ws
+                .folder
+                .join("Configuration")
+                .join(format!("{device}.config"));
+            let comps = mm4_format::instrument::read_device_config(&path)
+                .map_err(|e| format!("{}: {e}", path.display()))?;
+            for c in &comps {
+                let get = |k: &str| {
+                    c.settings
+                        .iter()
+                        .find(|(s, _)| s == k)
+                        .map(|(_, v)| v.as_str())
+                        .unwrap_or("")
+                };
+                let mut extra = Vec::new();
+                for k in [
+                    "Type",
+                    "Connection",
+                    "GantryRobotArm",
+                    "ZAxis",
+                    "Description",
+                ] {
+                    if !get(k).is_empty() {
+                        extra.push(format!("{k}={}", get(k)));
+                    }
+                }
+                println!("  {:<15} {:<14} {}", c.kind, c.name, extra.join("  "));
+            }
+            for w in ws
+                .worktables
+                .iter()
+                .filter(|w| w.name.starts_with(&format!("{device}.")))
+            {
+                println!("  worktable {}: {} locations", w.name, w.locations.len());
+            }
+            for (list, names) in &inst.lists {
+                println!(
+                    "  {list}: {}",
+                    if names.is_empty() {
+                        "(empty)".into()
+                    } else {
+                        names.join(", ")
+                    }
+                );
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+    }
 }

@@ -58,9 +58,13 @@ fn lo491_methods_fit_lo491_except_the_96st_one() {
         let found = compat::check(m, &d.lo491, &inst, &d.catalog);
         let errs = errors(&found);
         if mf.path.to_string_lossy() == "IMCStips_1mL.met" {
-            // Written for a Lynx with a 96ST head; LO491's Lynx.config has only VVP96.
+            // Written for a Lynx with a 96ST head (LO491's Lynx.config has only VVP96),
+            // with two labware types LO491 doesn't define.
             assert!(
-                !errs.is_empty() && errs.iter().all(|f| f.what == "tool" && f.name == "96ST"),
+                !errs.is_empty()
+                    && errs.iter().all(|f| (f.what == "tool" && f.name == "96ST")
+                        || (f.what == "labware"
+                            && (f.name == "Waste" || f.name == "96 DeepWell Plate"))),
                 "{errs:?}"
             );
         } else {

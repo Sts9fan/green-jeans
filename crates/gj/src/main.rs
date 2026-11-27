@@ -49,6 +49,8 @@ enum Command {
     Compat(compat::Args),
     /// Compare two instrument configurations (e.g. two Lynx.config files).
     ConfigDiff(compat::DiffArgs),
+    /// Look after a workspace's Lynx configuration (show, check).
+    Lynx(compat::LynxArgs),
 }
 
 fn main() -> ExitCode {
@@ -83,6 +85,7 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
         Command::MakeChecks(args) => checks::make(&args),
         Command::Compat(args) => compat::run(&args),
         Command::ConfigDiff(args) => compat::diff(&args),
+        Command::Lynx(args) => compat::lynx(&args),
     }
 }
 

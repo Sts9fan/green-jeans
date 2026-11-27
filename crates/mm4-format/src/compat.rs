@@ -455,7 +455,10 @@ fn check_resource_map(cx: &mut Ctx<'_>, map: &Node) {
             None,
             "device",
             &device,
-            format!("the method's worktable layout is for device {device:?}, which this workspace doesn't have"),
+            format!(
+                "the method's worktable layout is for device {device:?}, which this workspace doesn't have. \
+                 MM4 refuses to load it: \"has resource map(s) that are not part of this workspace configuration\""
+            ),
             cx.ws.devices.iter().map(|d| d.name.clone()).collect(),
         );
         return;
@@ -467,7 +470,10 @@ fn check_resource_map(cx: &mut Ctx<'_>, map: &Node) {
             None,
             "worktable",
             &table,
-            format!("the method's layout is for worktable {table:?}, but there is no {full}.Worktable.config"),
+            format!(
+                "the method's layout is for worktable {table:?}, but there is no {full}.Worktable.config. \
+                 MM4 refuses to load it: \"has resource map(s) that are not part of this workspace configuration\""
+            ),
             cx.ws.worktables.iter().map(|w| w.name.clone()).collect(),
         );
         return;
@@ -512,8 +518,11 @@ fn check_resource_map(cx: &mut Ctx<'_>, map: &Node) {
                     format!("tip box {name} at {location} isn't in any labware list here (tip boxes may be built into MM4)"),
                 ),
                 (None, _) => (
-                    Level::Warning,
-                    format!("{category} labware {name} at {location} is not defined in this workspace's labware lists"),
+                    Level::Error,
+                    format!(
+                        "{category} labware {name} at {location} is not defined in this workspace's labware lists. \
+                         MM4 refuses to load it: \"unknown labware resources\""
+                    ),
                 ),
             };
             cx.push(level, None, "labware", name, message, Vec::new());
@@ -641,4 +650,163 @@ fn fix_node(node: &mut Node, inst: &Instrument, fixes: &Fixes, changes: &mut Vec
     for item in items.into_iter().flatten() {
         fix_node(item, inst, fixes, changes);
     }
+}
+
+/// Check a device's config file on its own and against the workspace:
+/// references between components, files it names, worktables for its arms,
+/// settings given twice, and whether the device is in `Workspace.config`.
+pub fn check_device_config(ws: &Workspace, device: &str) -> Vec<Finding> {
+    let mut out = Vec::new();
+    let mut push =
+        |level, what: &'static str, name: &str, message: String, available: Vec<String>| {
+            out.push(Finding {
+                level,
+                step: None,
+                what,
+                name: name.to_owned(),
+                message,
+                available,
+            });
+        };
+    let path = ws
+        .folder
+        .join("Configuration")
+        .join(format!("{device}.config"));
+    let comps = match crate::instrument::read_device_config(&path) {
+        Ok(c) => c,
+        Err(e) => {
+            push(
+                Level::Error,
+                "file",
+                device,
+                format!("{}: {e}", path.display()),
+                Vec::new(),
+            );
+            return out;
+        }
+    };
+    if !ws.devices.iter().any(|d| d.name == device) {
+        push(
+            Level::Error,
+            "device",
+            device,
+            format!(
+                "{device}.config is here, but Workspace.config has no device named {device}: \
+                 no method that uses a {device} can be opened in this workspace"
+            ),
+            ws.devices.iter().map(|d| d.name.clone()).collect(),
+        );
+    }
+    let names = |kinds: &[&str]| -> Vec<String> {
+        comps
+            .iter()
+            .filter(|c| kinds.contains(&c.kind.as_str()))
+            .map(|c| c.name.clone())
+            .collect()
+    };
+    let arms = names(&["GantryRobotArm"]);
+    let axes = names(&["Axis"]);
+    let tools = names(&TOOL_KINDS);
+    let setting = |c: &crate::instrument::Component, key: &str| {
+        c.settings
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.clone())
+            .filter(|v| !v.is_empty())
+    };
+    for c in &comps {
+        let label = format!("{} {}", c.kind, c.name);
+        // A setting written twice: only one copy can take effect.
+        let mut seen: Vec<(&str, &str)> = Vec::new();
+        for (k, v) in &c.settings {
+            match seen.iter().find(|(sk, _)| sk == k) {
+                Some((_, first)) if first != v => push(
+                    Level::Warning,
+                    "setting",
+                    k,
+                    format!(
+                        "{label}: {k} is set twice ({first}, then {v}); check which one MM4 uses"
+                    ),
+                    Vec::new(),
+                ),
+                Some(_) => {}
+                None => seen.push((k, v)),
+            }
+        }
+        if let Some(arm) = setting(c, "GantryRobotArm") {
+            if !arms.contains(&arm) {
+                push(
+                    Level::Error,
+                    "arm",
+                    &arm,
+                    format!("{label} is on arm {arm:?}, which isn't defined"),
+                    arms.clone(),
+                );
+            }
+        }
+        for key in ["ZAxis", "XAxisName", "YAxisName"] {
+            if let Some(axis) = setting(c, key) {
+                if !axes.contains(&axis) {
+                    push(
+                        Level::Error,
+                        "axis",
+                        &axis,
+                        format!("{label}: {key} {axis:?} isn't an axis here"),
+                        axes.clone(),
+                    );
+                }
+            }
+        }
+        if let Some(list) = setting(c, "ZAxisNames") {
+            for axis in list.split(',').map(str::trim).filter(|a| !a.is_empty()) {
+                if !axes.iter().any(|x| x == axis) {
+                    push(
+                        Level::Error,
+                        "axis",
+                        axis,
+                        format!("{label}: ZAxisNames lists {axis:?}, which isn't an axis here"),
+                        axes.clone(),
+                    );
+                }
+            }
+        }
+        if let Some(tool) = setting(c, "ReferenceTool") {
+            if !tools.contains(&tool) {
+                push(
+                    Level::Error,
+                    "tool",
+                    &tool,
+                    format!("{label}: ReferenceTool {tool:?} isn't a tool here"),
+                    tools.clone(),
+                );
+            }
+        }
+        for key in ["IniFile", "TipLoadDepthFile"] {
+            if let Some(file) = setting(c, key) {
+                if !ws.folder.join("Configuration").join(&file).is_file() {
+                    push(
+                        Level::Error,
+                        "file",
+                        &file,
+                        format!("{label}: {key} {file:?} is not in Configuration/"),
+                        Vec::new(),
+                    );
+                }
+            }
+        }
+        if c.kind == "GantryRobotArm" {
+            let table = format!("{device}.{}", c.name);
+            if !ws.worktables.iter().any(|w| w.name == table) {
+                push(
+                    Level::Warning,
+                    "worktable",
+                    &table,
+                    format!("arm {} has no {table}.Worktable.config, so methods can't place labware on it", c.name),
+                    ws.worktables.iter().map(|w| w.name.clone()).collect(),
+                );
+            }
+        }
+    }
+    out.sort_by_key(|f| f.level);
+    out
 }
