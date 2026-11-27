@@ -80,6 +80,8 @@ struct Ctx<'a> {
     /// Labware the layout holds but the workspace doesn't define:
     /// (label, type name, category, location).
     missing_labware: Vec<(String, String, String, String)>,
+    /// Every label in the method's worktable layout ("gDNA", "EB tips", …).
+    layout_labels: Vec<String>,
 }
 
 impl Ctx<'_> {
@@ -132,6 +134,7 @@ pub fn check(
         inst,
         out: Vec::new(),
         missing_labware: Vec::new(),
+        layout_labels: layout_labels(method),
     };
     let device_names: Vec<String> = ws
         .devices
@@ -338,12 +341,32 @@ fn check_parameters(cx: &mut Ctx<'_>, i: usize, step: &Step, device: &str) {
         let Some(value) = text_param(step, key) else {
             continue;
         };
-        if is_dynamic(&value)
-            || flag.is_some_and(|f| step.parameter(f).and_then(Value::as_bool) == Some(false))
-        {
+        if is_dynamic(&value) {
             continue;
         }
-        check_location(cx, Some(i), device, None, &value);
+        // `_sourceByLocation` True: the value is a worktable location. False
+        // or not set: it names a plate by its label in the layout ("gDNA",
+        // "EB tips"), wherever that plate is (LO111's Move Plate steps).
+        let by_location = match flag {
+            None => true,
+            Some(f) => step.parameter(f).and_then(Value::as_bool) == Some(true),
+        };
+        if by_location {
+            check_location(cx, Some(i), device, None, &value);
+        } else if !cx.layout_labels.contains(&value) && !is_location(cx, device, &value) {
+            cx.push(
+                Level::Warning,
+                Some(i),
+                "plate",
+                &value,
+                format!(
+                    "{}: {key} {value:?} is neither a label in the method's worktable layout \
+                     nor a location; the step may not find the plate when it runs",
+                    step.command_name
+                ),
+                cx.layout_labels.clone(),
+            );
+        }
     }
 
     // Axis parameters: "XL.axisSpeed", "ZL.enable", …
@@ -556,6 +579,40 @@ fn check_resource_map(cx: &mut Ctx<'_>, map: &Node) {
                 .push((label, name, category, location.clone()));
         }
     }
+}
+
+/// The labels of everything placed in a method's worktable layout.
+fn layout_labels(method: &Method) -> Vec<String> {
+    fn walk(node: &Node, out: &mut Vec<String>) {
+        if let Some(elems) = node.get("LabwareStackElems") {
+            for e in elems.items() {
+                if let Some(label) = simple_text(e.properties(), "Name") {
+                    if !label.is_empty() && !out.iter().any(|l| l == label) {
+                        out.push(label.to_owned());
+                    }
+                }
+            }
+        }
+        for p in node.properties() {
+            walk(&p.node, out);
+        }
+        for item in node.items() {
+            walk(item, out);
+        }
+    }
+    let mut out = Vec::new();
+    for map in &method.worktable_resource_maps {
+        walk(map, &mut out);
+    }
+    out
+}
+
+/// Whether a worktable of this device has a location with this name.
+fn is_location(cx: &Ctx<'_>, device: &str, name: &str) -> bool {
+    cx.ws.worktables.iter().any(|w| {
+        w.name.split_once('.').is_some_and(|(d, _)| d == device)
+            && w.locations.iter().any(|l| l.name == name)
+    })
 }
 
 /// Mark the steps that use labware the layout couldn't place.

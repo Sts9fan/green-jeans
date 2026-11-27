@@ -291,3 +291,22 @@ fn a_disabled_tool_counts_as_missing() {
         }
     }
 }
+
+#[test]
+fn a_plate_named_by_label_is_not_a_location() {
+    // LO111 "96 Bead Clean Up with Reservoirs": Move Plate(Gripper) _source "gDNA"
+    // with no _sourceByLocation picks up the plate labelled gDNA (at Loc_04).
+    let d = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../target/LO111 MagTool");
+    let Ok(ws) = Workspace::read(&d) else { return };
+    let Some(m) = method(&ws, "96 Bead Clean Up with Reservoirs.met") else {
+        return;
+    };
+    let Some(data) = data() else { return };
+    let (inst, _) = Instrument::read(&ws);
+    let found = compat::check(&m, &ws, &inst, &data.catalog);
+    assert!(
+        !found.iter().any(|f| f.what == "location"
+            && ["gDNA", "EB tips", "ethanol tips1", "ethanoltips2"].contains(&f.name.as_str())),
+        "{found:?}"
+    );
+}
