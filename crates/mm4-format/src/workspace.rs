@@ -163,6 +163,11 @@ fn sorted_entries(dir: &Path) -> Result<Vec<PathBuf>> {
     let mut paths = entries
         .map(|e| e.map(|e| e.path()).map_err(io))
         .collect::<Result<Vec<_>>>()?;
+    // "._name" files are macOS attribute files, not part of the workspace.
+    paths.retain(|p| {
+        !p.file_name()
+            .is_some_and(|n| n.to_string_lossy().starts_with("._"))
+    });
     paths.sort();
     Ok(paths)
 }

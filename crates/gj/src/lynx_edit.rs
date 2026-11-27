@@ -121,6 +121,49 @@ fn write_like(original: &Path, out: &Path, text: &str) -> CliResult<()> {
     Ok(())
 }
 
+/// Copy file contents only (no macOS attributes), for writing onto MM4's PC.
+fn copy_dir_plain(from: &Path, to: &Path, budget: &mut u64) -> CliResult<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if name.to_string_lossy().starts_with("._") {
+            continue;
+        }
+        let path = entry.path();
+        let target = to.join(&name);
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            copy_dir_plain(&path, &target, budget)?;
+        } else if kind.is_file() {
+            let size = entry.metadata()?.len();
+            *budget = budget
+                .checked_sub(size)
+                .ok_or("the workspace is larger than gj will copy (2 GB)")?;
+            let mut src = std::fs::File::open(&path)?;
+            let mut dst = std::fs::File::create(&target)?;
+            std::io::copy(&mut src, &mut dst)?;
+        }
+    }
+    Ok(())
+}
+
+/// Delete "._name" files (macOS attribute files) under `dir`; returns how many.
+fn remove_apple_double(dir: &Path) -> CliResult<usize> {
+    let mut n = 0;
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        if entry.file_type()?.is_dir() {
+            n += remove_apple_double(&path)?;
+        } else if entry.file_name().to_string_lossy().starts_with("._") {
+            std::fs::remove_file(&path)?;
+            n += 1;
+        }
+    }
+    Ok(n)
+}
+
 fn copy_dir(from: &Path, to: &Path, budget: &mut u64) -> CliResult<()> {
     std::fs::create_dir_all(to)?;
     for entry in std::fs::read_dir(from)? {
@@ -698,7 +741,13 @@ pub fn deploy(args: &DeployArgs) -> CliResult<ExitCode> {
             .into());
         }
         let mut budget = MAX_COPY_BYTES;
-        copy_dir(copy, &staging, &mut budget)?;
+        copy_dir_plain(copy, &staging, &mut budget)?;
+        // A Mac writing to a Windows share adds "._name" files for its file
+        // attributes; MM4 would see them as broken methods and configs.
+        let removed = remove_apple_double(&staging)?;
+        if removed > 0 {
+            println!("removed {removed} macOS ._ files from the copy");
+        }
         if target.exists() {
             std::fs::create_dir_all(&replaced)?;
             let aside = replaced.join(format!("{}_{stamp}", name.to_string_lossy()));
@@ -713,4 +762,22 @@ pub fn deploy(args: &DeployArgs) -> CliResult<ExitCode> {
         println!("deployed {}", target.display());
     }
     Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(test)]
+mod deploy_tests {
+    use super::*;
+
+    #[test]
+    fn removes_mac_attribute_files_only() -> CliResult<()> {
+        let dir = std::env::temp_dir().join(format!("gj-deploy-test-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("Methods"))?;
+        std::fs::write(dir.join("Methods/a.met"), "x")?;
+        std::fs::write(dir.join("Methods/._a.met"), "x")?;
+        std::fs::write(dir.join("._Methods"), "x")?;
+        assert_eq!(remove_apple_double(&dir)?, 2);
+        assert!(dir.join("Methods/a.met").is_file());
+        std::fs::remove_dir_all(&dir)?;
+        Ok(())
+    }
 }

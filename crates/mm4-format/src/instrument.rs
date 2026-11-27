@@ -118,6 +118,9 @@ impl Instrument {
                 let Some(kind) = list_kind(&file) else {
                     continue;
                 };
+                if file.starts_with("._") {
+                    continue;
+                }
                 if user_only && !file.starts_with("User.") {
                     continue;
                 }
