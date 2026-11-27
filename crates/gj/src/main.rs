@@ -2,6 +2,8 @@
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod simulate;
+
 use clap::{Parser, Subcommand};
 use mm4_format::{Method, Workspace};
 use std::collections::BTreeMap;
@@ -35,6 +37,10 @@ enum Command {
         #[arg(required = true)]
         folders: Vec<PathBuf>,
     },
+    /// Simulate a method: devices only log, time is virtual.
+    Run(simulate::RunArgs),
+    /// Simulate every current method below these folders and summarise.
+    RunAll(simulate::RunAllArgs),
 }
 
 fn main() -> ExitCode {
@@ -64,6 +70,8 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             Ok(ExitCode::SUCCESS)
         }
         Command::Check { folders } => check(&folders),
+        Command::Run(args) => simulate::run(&args),
+        Command::RunAll(args) => simulate::run_all(&args),
     }
 }
 
@@ -196,7 +204,11 @@ fn check(folders: &[PathBuf]) -> Result<ExitCode, Box<dyn std::error::Error>> {
 }
 
 /// Folders holding a `Workspace.config`, searched a few levels down.
-fn find_workspaces(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
+pub(crate) fn find_workspaces(
+    dir: &Path,
+    depth: usize,
+    out: &mut Vec<PathBuf>,
+) -> std::io::Result<()> {
     if dir.join("Workspace.config").is_file() {
         out.push(dir.to_path_buf());
         return Ok(());

@@ -104,6 +104,7 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "mm4-format",
+ "mm4-runner",
  "serde_json",
 ]
 
@@ -138,6 +139,15 @@ dependencies = [
  "roxmltree",
  "serde",
  "serde_json",
+ "thiserror",
+]
+
+[[package]]
+name = "mm4-runner"
+version = "0.1.0"
+dependencies = [
+ "mm4-format",
+ "serde",
  "thiserror",
 ]
 
