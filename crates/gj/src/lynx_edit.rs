@@ -24,9 +24,9 @@ pub struct AddToolArgs {
     /// Folder for the new workspace copy (must not exist yet).
     #[arg(long)]
     out: PathBuf,
-    /// Add the tools with <Enabled>false</Enabled>. MM4 then hides their
-    /// commands (no menu), so methods using them can't be edited; leave the
-    /// tools enabled to get their menus (27 Nov 2026).
+    /// Add the tools with <Enabled>false</Enabled>. MM4 treats a disabled
+    /// tool as absent: methods using it won't open and it has no command
+    /// menu (27 Nov 2026). Leave tools enabled to open and edit methods.
     #[arg(long)]
     disabled: bool,
     /// The device whose config gets the tools.

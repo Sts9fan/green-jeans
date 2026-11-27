@@ -261,3 +261,33 @@ fn a_liquid_waste_swapped_for_a_plate_becomes_a_plate() {
     assert!(element.contains("c0a8f196-4caa-43fa-be2d-013c672934e8"));
     assert_eq!(fixed.steps, m.steps);
 }
+
+#[test]
+fn a_disabled_tool_counts_as_missing() {
+    // MM4, 27 Nov 2026: IMCStips_1mL gj fixed opens with 96ST enabled, and
+    // not with it disabled (which also hides its command menu).
+    let base = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../test-workspaces");
+    let Some(d) = data() else { return };
+    for (copy, expect_tool_errors) in [("LO491 gj 96ST on", false), ("LO491 gj 96ST off", true)] {
+        let Ok(ws) = Workspace::read(&base.join(copy)) else {
+            return;
+        };
+        let Some(m) = method(&ws, "IMCStips_1mL gj fixed.met") else {
+            return;
+        };
+        let (inst, _) = Instrument::read(&ws);
+        let found = compat::check(&m, &ws, &inst, &d.catalog);
+        let tool_errors = found
+            .iter()
+            .any(|f| f.what == "tool" && f.level == Level::Error);
+        assert_eq!(
+            tool_errors,
+            expect_tool_errors,
+            "{copy}: {:?}",
+            errors(&found)
+        );
+        if !expect_tool_errors {
+            assert!(errors(&found).is_empty(), "{copy}: {:?}", errors(&found));
+        }
+    }
+}

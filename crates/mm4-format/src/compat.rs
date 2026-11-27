@@ -223,6 +223,26 @@ pub fn check(
                         ),
                         tools.iter().map(|t| (*t).to_owned()).collect(),
                     );
+                } else if comps
+                    .iter()
+                    .find(|c| c.name == label)
+                    .and_then(|c| c.settings.iter().find(|(k, _)| k == "Enabled"))
+                    .is_some_and(|(_, v)| v.eq_ignore_ascii_case("false"))
+                {
+                    // MM4 treats a disabled tool as absent: the method won't
+                    // open and the tool has no command menu (27 Nov 2026).
+                    cx.push(
+                        Level::Error,
+                        Some(i),
+                        "tool",
+                        label,
+                        format!(
+                            "{} needs the tool {label}, which {}.config has disabled \
+                             (<Enabled>false</Enabled>). MM4 won't open the method; enable it",
+                            step.command_name, device.name
+                        ),
+                        Vec::new(),
+                    );
                 }
             }
         }
