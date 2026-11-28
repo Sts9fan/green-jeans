@@ -3,9 +3,10 @@
 use crate::agent::{self, Agent, FromAgent, McpSetup};
 use crate::model::{self, Draft, Loaded, StepEdit};
 use eframe::egui::{self, Color32, RichText};
-use mm4_format::compat::Level;
+use mm4_format::compat::{self, Finding, Fix, Level};
 use serde_json::Value as Json;
 use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::{Instant, SystemTime};
 
@@ -24,6 +25,10 @@ pub struct GreenJeans {
     status: String,
     default_answer: String,
     method_filter: String,
+    /// The choice made in each finding's list, by finding.
+    choices: HashMap<String, String>,
+    add_device: String,
+    add_command: String,
     /// Save a screenshot of the window to this file after a few frames, then close.
     screenshot: Option<PathBuf>,
     frames: u32,
@@ -126,6 +131,9 @@ impl GreenJeans {
             status: "Open a workspace folder to begin.".into(),
             default_answer: "1".into(),
             method_filter: String::new(),
+            choices: HashMap::new(),
+            add_device: String::new(),
+            add_command: String::new(),
             screenshot: start.screenshot.clone(),
             frames: 0,
             chat: Chat::new(),
@@ -700,12 +708,27 @@ impl GreenJeans {
                 .color(RED),
             );
         }
+        let mut chosen_fix = None;
         for f in d.findings_at(None) {
             let c = if f.level == Level::Error { RED } else { AMBER };
             ui.label(
                 RichText::new(format!("layout · {}: {}", f.what, f.message))
                     .color(c)
                     .small(),
+            );
+            if let Some(a) = fix_controls(ui, f, &mut self.choices) {
+                chosen_fix = Some(a);
+            }
+        }
+        let mut add = None;
+        if let Some(l) = &self.loaded {
+            add = add_step_row(
+                ui,
+                l,
+                &mut self.add_device,
+                &mut self.add_command,
+                self.selected,
+                d.method.steps.len(),
             );
         }
         ui.separator();
@@ -739,6 +762,58 @@ impl GreenJeans {
         if let Some(i) = clicked {
             self.select_step(i);
         }
+        if let Some((fix, choice)) = chosen_fix {
+            self.apply_fix(&fix, choice);
+        }
+        if let Some((device, command, at)) = add {
+            self.add_step(&device, &command, at);
+        }
+    }
+
+    /// Apply a finding's fix to the method on screen.
+    fn apply_fix(&mut self, fix: &Fix, choice: Option<String>) {
+        let (Some(l), Some(d)) = (&self.loaded, &mut self.draft) else {
+            return;
+        };
+        match compat::apply_fix(&d.method, &l.inst, fix, choice.as_deref()) {
+            Ok((_, changes)) if changes.is_empty() => self.status = "Nothing to change.".into(),
+            Ok((fixed, changes)) => {
+                d.method = fixed;
+                d.dirty = true;
+                self.status = format!("{} change(s): {}", changes.len(), changes.join("; "));
+                self.recheck();
+                if let Some(i) = self.selected {
+                    self.select_step(i);
+                }
+            }
+            Err(e) => self.status = e,
+        }
+    }
+
+    /// Insert a step built from the command's template.
+    fn add_step(&mut self, device: &str, command: &str, at: usize) {
+        let (Some(l), Some(d)) = (&self.loaded, &mut self.draft) else {
+            return;
+        };
+        let Some(dev) = l.ws.devices.iter().find(|x| x.name == device) else {
+            return;
+        };
+        let Some(t) = l.templates.get(&dev.class_name, command) else {
+            self.status = format!("No template for {command}.");
+            return;
+        };
+        match t.build(&dev.id, &[]) {
+            Ok(step) => {
+                let at = at.min(d.method.steps.len());
+                d.method.steps.insert(at, step);
+                d.dirty = true;
+                self.status =
+                    format!("Added {command} at step {at}; set its parameters on the right.");
+                self.recheck();
+                self.select_step(at);
+            }
+            Err(e) => self.status = format!("Couldn't add {command}: {e}"),
+        }
     }
 
     fn step_editor(&mut self, ui: &mut egui::Ui) {
@@ -757,12 +832,30 @@ impl GreenJeans {
             .unwrap_or_default();
         ui.heading(format!("[{i}] {}", s.command_name));
         ui.label(format!("Device: {device}"));
+        let mut chosen_fix = None;
         for f in d.findings_at(Some(i)) {
             let c = if f.level == Level::Error { RED } else { AMBER };
             ui.label(RichText::new(format!("{}: {}", f.what, f.message)).color(c));
-            if !f.available.is_empty() {
-                ui.label(RichText::new(format!("available: {}", f.available.join(", "))).small());
+            match fix_controls(ui, f, &mut self.choices) {
+                Some(a) => chosen_fix = Some(a),
+                None if f.fix.is_none() && !f.available.is_empty() => {
+                    ui.label(
+                        RichText::new(format!("available: {}", f.available.join(", "))).small(),
+                    );
+                }
+                None => {}
             }
+            if f.fix.is_none() && f.what == "tool" {
+                ui.label(
+                    RichText::new("Fix in the instrument configuration: gj lynx add-tool")
+                        .small()
+                        .weak(),
+                );
+            }
+        }
+        if let Some((fix, choice)) = chosen_fix {
+            self.apply_fix(&fix, choice);
+            return;
         }
         let mut enabled = s.enabled;
         let mut toggled = false;
@@ -924,6 +1017,136 @@ impl GreenJeans {
             Err(e) => self.status = format!("Not saved: {e}"),
         }
     }
+}
+
+/// The fix control for a finding: a button, or a list of choices and a
+/// button. Returns the fix (and choice) when it's clicked.
+fn fix_controls(
+    ui: &mut egui::Ui,
+    f: &Finding,
+    choices: &mut HashMap<String, String>,
+) -> Option<(Fix, Option<String>)> {
+    let fix = f.fix.as_ref()?;
+    let key = format!("{}|{}|{:?}", f.what, f.name, f.step);
+    let mut out = None;
+    ui.horizontal_wrapped(|ui| match fix {
+        Fix::UseDevice { to_name, .. } => {
+            if ui.button(format!("Use {to_name}")).clicked() {
+                out = Some((fix.clone(), None));
+            }
+        }
+        Fix::Relink { name } => {
+            if ui
+                .button(format!("Relink to this workspace's {name}"))
+                .clicked()
+            {
+                out = Some((fix.clone(), None));
+            }
+        }
+        Fix::EnableStep { step } => {
+            if ui.button(format!("Enable step {step}")).clicked() {
+                out = Some((fix.clone(), None));
+            }
+        }
+        Fix::SwapLabware { .. } | Fix::Rename { .. } => {
+            let choice = choices.entry(key.clone()).or_default();
+            egui::ComboBox::from_id_salt(&key)
+                .selected_text(if choice.is_empty() {
+                    "Replace with…"
+                } else {
+                    choice.as_str()
+                })
+                .width(220.0)
+                .show_ui(ui, |ui| {
+                    for a in &f.available {
+                        ui.selectable_value(choice, a.clone(), a.as_str());
+                    }
+                });
+            let label = if matches!(fix, Fix::Rename { .. }) {
+                "Replace everywhere"
+            } else {
+                "Use it"
+            };
+            if ui
+                .add_enabled(!choice.is_empty(), egui::Button::new(label))
+                .clicked()
+            {
+                out = Some((fix.clone(), Some(choice.clone())));
+            }
+        }
+    });
+    out
+}
+
+/// "Add step" row: device, command, Add. Returns (device, command, position).
+fn add_step_row(
+    ui: &mut egui::Ui,
+    l: &Loaded,
+    device: &mut String,
+    command: &mut String,
+    selected: Option<usize>,
+    len: usize,
+) -> Option<(String, String, usize)> {
+    if device.is_empty() || !l.ws.devices.iter().any(|d| &d.name == device) {
+        if let Some(d) = l.ws.devices.first() {
+            device.clone_from(&d.name);
+            command.clear();
+        }
+    }
+    let class =
+        l.ws.devices
+            .iter()
+            .find(|d| &d.name == device)
+            .map(|d| d.class_name.clone())
+            .unwrap_or_default();
+    let mut cmds: Vec<_> = l.templates.for_class(&class).collect();
+    cmds.sort_by_key(|t| std::cmp::Reverse(t.uses));
+    let at = selected.map_or(len, |i| i + 1);
+    let mut out = None;
+    ui.horizontal(|ui| {
+        ui.label("Add step");
+        egui::ComboBox::from_id_salt("add-device")
+            .selected_text(device.as_str())
+            .show_ui(ui, |ui| {
+                for d in &l.ws.devices {
+                    if ui
+                        .selectable_label(*device == d.name, d.name.as_str())
+                        .clicked()
+                    {
+                        device.clone_from(&d.name);
+                        command.clear();
+                    }
+                }
+            });
+        egui::ComboBox::from_id_salt("add-command")
+            .selected_text(if command.is_empty() {
+                "command…"
+            } else {
+                command.as_str()
+            })
+            .width(240.0)
+            .height(400.0)
+            .show_ui(ui, |ui| {
+                for t in &cmds {
+                    ui.selectable_value(
+                        command,
+                        t.command_name.clone(),
+                        format!("{}  ({}×)", t.command_name, t.uses),
+                    );
+                }
+            });
+        if ui
+            .add_enabled(
+                !command.is_empty(),
+                egui::Button::new(format!("Add at {at}")),
+            )
+            .on_hover_text("Inserted after the selected step, with the usual parameter values")
+            .clicked()
+        {
+            out = Some((device.clone(), command.clone(), at));
+        }
+    });
+    out
 }
 
 /// Write an image as a 24-bit BMP (no extra crates needed).

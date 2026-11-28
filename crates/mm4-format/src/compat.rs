@@ -34,6 +34,29 @@ pub struct Finding {
     pub message: String,
     /// Names the workspace does have, to choose from.
     pub available: Vec<String>,
+    /// How to fix it in the method, when that's possible.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fix: Option<Fix>,
+}
+
+/// A fix a program can offer for a finding.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "fix", rename_all = "snake_case")]
+pub enum Fix {
+    /// Point steps on a missing device at this workspace's device of the same kind.
+    UseDevice {
+        from: String,
+        to: String,
+        to_name: String,
+    },
+    /// Point the labware at this workspace's definition of the same name.
+    Relink { name: String },
+    /// Choose another labware type from `available` (by type name).
+    SwapLabware { name: String },
+    /// Choose another name from `available`; replaced everywhere it's used.
+    Rename { value: String },
+    /// Enable a step (e.g. the disabled End If that makes MM4 stop).
+    EnableStep { step: usize },
 }
 
 /// Parameters that name something from a workspace list, and which list.
@@ -101,7 +124,15 @@ impl Ctx<'_> {
             name: name.to_owned(),
             message,
             available,
+            fix: None,
         });
+    }
+
+    /// Attach a fix to the finding just pushed.
+    fn fix(&mut self, fix: Fix) {
+        if let Some(f) = self.out.last_mut() {
+            f.fix = Some(fix);
+        }
     }
 }
 
@@ -181,6 +212,15 @@ pub fn check(
                 message,
                 device_names.clone(),
             );
+            if let [one] = candidates.as_slice() {
+                if let Some(d) = ws.devices.iter().find(|d| &d.name == one) {
+                    cx.fix(Fix::UseDevice {
+                        from: step.device_id.clone(),
+                        to: d.id.clone(),
+                        to_name: d.name.clone(),
+                    });
+                }
+            }
             continue;
         };
 
@@ -324,6 +364,9 @@ fn check_parameters(cx: &mut Ctx<'_>, i: usize, step: &Step, device: &str) {
                     ),
                     names.to_vec(),
                 );
+                cx.fix(Fix::Rename {
+                    value: value.clone(),
+                });
             }
             Some(_) => {}
             None => cx.push(
@@ -429,6 +472,9 @@ fn check_list(
                 ),
                 names.to_vec(),
             );
+            cx.fix(Fix::Rename {
+                value: value.to_owned(),
+            });
         }
     }
 }
@@ -469,6 +515,9 @@ fn check_location(
             format!("location {location} is not on {device}'s worktable"),
             available,
         );
+        cx.fix(Fix::Rename {
+            value: location.to_owned(),
+        });
     }
 }
 
@@ -574,7 +623,13 @@ fn check_resource_map(cx: &mut Ctx<'_>, map: &Node) {
                      MM4 refuses to load the method: \"unknown labware resources\""
                 ),
             };
+            let fix = if same_name.is_some() {
+                Fix::Relink { name: name.clone() }
+            } else {
+                Fix::SwapLabware { name: name.clone() }
+            };
             cx.push(Level::Error, None, "labware", &name, message, available);
+            cx.fix(fix);
             cx.missing_labware
                 .push((label, name, category, location.clone()));
         }
@@ -826,6 +881,7 @@ pub fn check_device_config(ws: &Workspace, device: &str) -> Vec<Finding> {
                 name: name.to_owned(),
                 message,
                 available,
+                fix: None,
             });
         };
     let path = ws
@@ -1021,6 +1077,7 @@ fn check_blocks(cx: &mut Ctx<'_>, method: &Method) {
                         ),
                         Vec::new(),
                     );
+                    cx.fix(Fix::EnableStep { step: i });
                 }
             }
             continue;
@@ -1063,4 +1120,38 @@ fn check_blocks(cx: &mut Ctx<'_>, method: &Method) {
             Vec::new(),
         );
     }
+}
+
+/// Apply one finding's fix to a copy of the method. `choice` is the
+/// replacement for `SwapLabware` and `Rename`; returns the copy and what changed.
+pub fn apply_fix(
+    method: &Method,
+    inst: &Instrument,
+    fix: &Fix,
+    choice: Option<&str>,
+) -> Result<(Method, Vec<String>), String> {
+    let mut fixes = Fixes::default();
+    match fix {
+        Fix::UseDevice { from, to, .. } => fixes.devices.push((from.clone(), to.clone())),
+        Fix::Relink { .. } => fixes.relink_labware = true,
+        Fix::SwapLabware { name } => {
+            let c = choice.ok_or("choose the labware to use instead")?;
+            fixes.labware.push((name.clone(), c.to_owned()));
+        }
+        Fix::Rename { value } => {
+            let c = choice.ok_or("choose the name to use instead")?;
+            fixes.renames.push((value.clone(), c.to_owned()));
+        }
+        Fix::EnableStep { step } => {
+            let mut m = method.clone();
+            let s = m
+                .steps
+                .get_mut(*step)
+                .ok_or_else(|| format!("no step {step}"))?;
+            s.enabled = true;
+            let change = format!("step {step} {} enabled", s.command_name);
+            return Ok((m, vec![change]));
+        }
+    }
+    Ok(apply(method, inst, &fixes))
 }

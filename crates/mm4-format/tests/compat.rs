@@ -310,3 +310,69 @@ fn a_plate_named_by_label_is_not_a_location() {
         "{found:?}"
     );
 }
+
+/// Apply every offered fix (with the first choice) until none is left.
+fn fix_all(
+    m: &Method,
+    ws: &Workspace,
+    inst: &Instrument,
+    catalog: &CommandCatalog,
+) -> (Method, usize) {
+    let mut m = m.clone();
+    let mut applied = 0;
+    for _ in 0..50 {
+        let found = compat::check(&m, ws, inst, catalog);
+        let Some(f) = found.iter().find(|f| f.fix.is_some()) else {
+            break;
+        };
+        let Some(fix) = &f.fix else { break };
+        let choice = f.available.first().map(String::as_str);
+        let Ok((fixed, _)) = compat::apply_fix(&m, inst, fix, choice) else {
+            break;
+        };
+        if fixed == m {
+            break;
+        }
+        m = fixed;
+        applied += 1;
+    }
+    (m, applied)
+}
+
+#[test]
+fn offered_fixes_clear_what_they_fix() {
+    let Some(d) = data() else { return };
+    let Some(inst) = lo491_instrument(&d) else {
+        return;
+    };
+    // D1-6: the disabled End If is enabled.
+    if let Some(m) = method(&d.lo491, "Day 1/D1-6.met") {
+        let (fixed, n) = fix_all(&m, &d.lo491, &inst, &d.catalog);
+        assert_eq!(n, 1);
+        assert!(errors(&compat::check(&fixed, &d.lo491, &inst, &d.catalog)).is_empty());
+    }
+    // KA TEST from theta_bench with a moved location: renamed to one that exists.
+    if let Some(mut m) = method(&d.bench, "KA TEST.met") {
+        for s in &mut m.steps {
+            for p in &mut s.parameters {
+                if p.key == "_source" {
+                    p.value = Some(Value::Text("Loc_99".into()));
+                }
+            }
+        }
+        let (fixed, n) = fix_all(&m, &d.lo491, &inst, &d.catalog);
+        assert!(n >= 1);
+        let left = compat::check(&fixed, &d.lo491, &inst, &d.catalog);
+        assert!(!left.iter().any(|f| f.what == "location"), "{left:?}");
+    }
+    // IMCStips: labware swapped; only the 96ST head (a config change) remains.
+    if let Some(m) = method(&d.lo491, "IMCStips_1mL.met") {
+        let (fixed, n) = fix_all(&m, &d.lo491, &inst, &d.catalog);
+        assert!(n >= 2);
+        let left = errors(&compat::check(&fixed, &d.lo491, &inst, &d.catalog))
+            .into_iter()
+            .filter(|f| f.what != "tool")
+            .count();
+        assert_eq!(left, 0);
+    }
+}

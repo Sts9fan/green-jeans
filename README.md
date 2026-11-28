@@ -28,7 +28,12 @@ cargo run --release -p gj-app -- [WORKSPACE] [--program-data DIR] [--method PATH
 Open a workspace (and optionally MM4's ProgramData folder) to see every method
 marked ✓ or ✗ for whether MM4 will open it here. Pick a method to see its
 steps, indented by block, with problems marked in red; pick a step to see what's
-wrong with it and edit its parameters. Check, Simulate and Save as… (saving
+wrong with it and edit its parameters. Problems gj knows how to fix have a
+button or a list right beside them: use the workspace's device of the same
+kind, relink labware by name, swap in another labware type, replace a missing
+location or profile name everywhere, or enable a disabled End If. **Add step**
+inserts any command the workspace's devices use, shaped from real methods.
+Check, Simulate and Save as… (saving
 keeps a `.met.bak` of anything it replaces). `--screenshot OUT.bmp` saves an
 image of the window and closes.
 
