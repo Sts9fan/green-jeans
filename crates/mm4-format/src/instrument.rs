@@ -409,8 +409,8 @@ fn scan_for_lists(
     };
     let mut dirs: Vec<std::path::PathBuf> = entries
         .flatten()
-        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
         .map(|e| e.path())
+        .filter(|p| p.is_dir())
         .collect();
     dirs.sort();
     for d in dirs {

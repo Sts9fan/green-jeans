@@ -103,8 +103,8 @@ fn workspaces_in(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
     };
     let mut dirs: Vec<PathBuf> = entries
         .flatten()
-        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
         .map(|e| e.path())
+        .filter(|p| p.is_dir())
         .filter(|p| {
             !p.file_name()
                 .is_some_and(|n| n.to_string_lossy().starts_with('.'))
@@ -1702,7 +1702,7 @@ impl GreenJeans {
             self.browse_tool_source();
         }
         if make {
-            self.make_tool_copy();
+            self.apply_tool_fix();
         } else if !open {
             self.tool_fix = None;
         }
@@ -1740,9 +1740,11 @@ impl GreenJeans {
         self.status = format!("{}: {} heads/tools.", file.display(), found.len());
     }
 
-    /// Make the workspace copy with the heads, then reopen the workspace and
-    /// the method (as it is on screen, edits included) from the copy.
-    fn make_tool_copy(&mut self) {
+    /// Carry out the Missing heads window: move steps to another head (a
+    /// method change), then make the workspace copy with any heads still
+    /// missing and reopen the workspace and the method (as it is on screen,
+    /// edits included) from the copy.
+    fn apply_tool_fix(&mut self) {
         // First, heads the method moves to (a method change, no copy).
         let moves: Vec<(String, String, String)> = self
             .tool_fix
@@ -2698,7 +2700,7 @@ mod tests {
         assert_eq!(picked.3, "96SV");
         assert!(tf.out_name.ends_with("gj 96SV"), "{}", tf.out_name);
         let out = dir.join(&tf.out_name);
-        app.make_tool_copy();
+        app.apply_tool_fix();
         assert!(out.join("gj-changes.txt").is_file(), "{}", app.status);
         assert_eq!(app.loaded.as_ref().map(|l| l.ws.folder.clone()), Some(out));
         assert_eq!(tool_errors(&app), 0, "{}", app.status);
@@ -2728,7 +2730,7 @@ mod tests {
         app.open_tool_fix();
         let tf = app.tool_fix.as_ref().ok_or("no window")?;
         assert!(tf.rows.iter().all(|r| r.enable));
-        app.make_tool_copy();
+        app.apply_tool_fix();
         assert_eq!(tool_errors(&app), 0, "{}", app.status);
         // The method opens clean there, labware included.
         let errors = app.draft.as_ref().map_or(99, |d| {
@@ -2769,7 +2771,7 @@ mod tests {
             tf.rows[0].heads
         );
         tf.rows[0].instead = Some("96SV".into());
-        app.make_tool_copy();
+        app.apply_tool_fix();
         assert!(app.tool_fix.is_none(), "{}", app.status);
         // Only Set Tip Type has no 96SV version.
         let left: Vec<_> = app.draft.as_ref().map_or(Vec::new(), |d| {

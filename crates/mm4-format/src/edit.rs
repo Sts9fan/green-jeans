@@ -887,7 +887,7 @@ pub fn find_tools(folders: &[PathBuf], device: &str) -> Vec<(PathBuf, String, St
     };
     for f in folders {
         let mut workspaces = Vec::new();
-        collect_workspaces(f, 0, &mut workspaces);
+        crate::workspace::find_workspaces(f, 0, &mut workspaces);
         for ws in workspaces {
             let dir = ws.join("Configuration");
             for name in [format!("{device}.config"), format!("{device}.config.bak")] {
@@ -910,28 +910,6 @@ pub fn find_tools(folders: &[PathBuf], device: &str) -> Vec<(PathBuf, String, St
         }
     }
     out
-}
-
-fn collect_workspaces(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
-    if dir.join("Workspace.config").is_file() {
-        out.push(dir.to_path_buf());
-        return;
-    }
-    if depth >= 6 {
-        return;
-    }
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    let mut dirs: Vec<PathBuf> = entries
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.is_dir())
-        .collect();
-    dirs.sort();
-    for d in dirs {
-        collect_workspaces(&d, depth + 1, out);
-    }
 }
 
 /// The folder to change: a new copy at `out`, or `workspace` itself when

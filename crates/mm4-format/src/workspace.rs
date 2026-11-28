@@ -310,8 +310,9 @@ pub fn find_workspaces(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
     };
     let mut dirs: Vec<PathBuf> = entries
         .flatten()
-        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
         .map(|e| e.path())
+        // is_dir follows symbolic links: a linked workspace folder counts.
+        .filter(|p| p.is_dir())
         .filter(|p| {
             !p.file_name()
                 .is_some_and(|n| n.to_string_lossy().starts_with('.'))

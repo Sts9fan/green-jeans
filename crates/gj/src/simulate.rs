@@ -193,7 +193,7 @@ pub fn run(args: &RunArgs) -> CliResult<ExitCode> {
     if args.json {
         println!("{}", serde_json::to_string_pretty(&report.events)?);
     } else {
-        print_log(&report, start);
+        print_log(&report, start, args.real_time);
     }
     Ok(if report.outcome == Outcome::Completed {
         ExitCode::SUCCESS
@@ -202,7 +202,7 @@ pub fn run(args: &RunArgs) -> CliResult<ExitCode> {
     })
 }
 
-fn print_log(report: &Report, start: f64) {
+fn print_log(report: &Report, start: f64, real_time: bool) {
     for e in &report.events {
         let when = format_timestamp(start + e.at);
         let line = match &e.kind {
@@ -233,10 +233,15 @@ fn print_log(report: &Report, start: f64) {
     }
     let secs = report.events.last().map(|e| e.at).unwrap_or(0.0);
     println!(
-        "\n{} after {} steps, {} simulated",
+        "\n{} after {} steps, {} {}",
         outcome_text(&report.outcome),
         report.steps_executed,
-        duration(secs)
+        duration(secs),
+        if real_time {
+            "(real time)"
+        } else {
+            "simulated"
+        }
     );
 }
 

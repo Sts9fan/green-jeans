@@ -11,7 +11,7 @@ use mm4_runner::{EventKind, Outcome, Runner, Variables};
 use serde_json::{json, Value as Json};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 type ToolResult = Result<String, String>;
 
@@ -157,29 +157,6 @@ fn paths(args: &Json, key: &str) -> Vec<PathBuf> {
         .unwrap_or_default()
 }
 
-/// Folders below `dir` holding a Workspace.config (a few levels down).
-fn find_workspaces(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
-    if dir.join("Workspace.config").is_file() {
-        out.push(dir.to_path_buf());
-        return;
-    }
-    if depth >= 6 {
-        return;
-    }
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    let mut dirs: Vec<PathBuf> = entries
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.is_dir())
-        .collect();
-    dirs.sort();
-    for d in dirs {
-        find_workspaces(&d, depth + 1, out);
-    }
-}
-
 fn value_text(v: &Option<Value>) -> String {
     v.as_ref()
         .map(Value::raw)
@@ -300,7 +277,7 @@ impl Session {
         let mut learned = vec![Workspace::read(&path).map_err(|e| e.to_string())?];
         for dir in paths(args, "learn_from") {
             let mut found = Vec::new();
-            find_workspaces(&dir, 0, &mut found);
+            mm4_format::workspace::find_workspaces(&dir, 0, &mut found);
             learned.extend(found.iter().filter_map(|f| Workspace::read(f).ok()));
         }
         let catalog = CommandCatalog::from_workspaces(&learned);

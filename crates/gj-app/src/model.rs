@@ -22,29 +22,6 @@ pub struct Loaded {
     pub problems: Vec<String>,
 }
 
-/// Folders below `dir` holding a Workspace.config.
-fn find_workspaces(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
-    if dir.join("Workspace.config").is_file() {
-        out.push(dir.to_path_buf());
-        return;
-    }
-    if depth >= 6 {
-        return;
-    }
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    let mut dirs: Vec<PathBuf> = entries
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.is_dir())
-        .collect();
-    dirs.sort();
-    for d in dirs {
-        find_workspaces(&d, depth + 1, out);
-    }
-}
-
 impl Loaded {
     /// Open a workspace; command shapes are learned from it and the
     /// workspaces next to it.
@@ -54,7 +31,7 @@ impl Loaded {
         let (inst, problems) = Instrument::read_with(&ws, &pd);
         let mut folders = Vec::new();
         if let Some(parent) = folder.parent() {
-            find_workspaces(parent, 0, &mut folders);
+            mm4_format::workspace::find_workspaces(parent, 0, &mut folders);
         }
         let mut learned: Vec<Workspace> = folders
             .iter()

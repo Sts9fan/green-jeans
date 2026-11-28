@@ -168,7 +168,6 @@ impl Builder {
                                     .clicked()
                                 {
                                     self.selected = Some(c.name.clone());
-                                    self.edits = c.settings.clone();
                                     self.confirm_remove = false;
                                 }
                             }
