@@ -5,16 +5,16 @@
 //! ```text
 //! # Green Jeans recipe 1
 //! name = IMCStips_1mL
-//! description = "Transfer with 96ST tips"
+//! description = "Transfer with 96SV tips"
 //! base = IMCStips_1mL.base.met
 //!
 //! 0. Expression @Logic
 //!     Expression = 1
 //!     AssignToVariable = Col_Sample
-//! 7. Set Tip Type(96ST) @Lynx
+//! 7. Set Tip Type(96SV) @Lynx
 //!     tipTypeName = DDX-96-1250F
 //! 14. Begin Loop @Logic
-//!   15. Aspirate(96ST) @Lynx
+//!   15. Aspirate(96SV) @Lynx
 //!       height = 70
 //!       A01.volume = 100
 //!   16. (off) Wait @Logic
@@ -465,7 +465,7 @@ fn key_and_type(left: &str) -> (String, Option<String>) {
     (left.to_owned(), None)
 }
 
-/// `13. (off) Aspirate(96ST) @Lynx`
+/// `13. (off) Aspirate(96SV) @Lynx`
 fn step_line(line: &str, line_no: usize) -> Result<RecipeStep, String> {
     let mut rest = line;
     // Optional "13." number.
@@ -697,14 +697,14 @@ mod tests {
     #[test]
     fn reads_steps_and_parameters() -> Result<(), String> {
         let r = parse(
-            "# Green Jeans recipe 1\nname = T\n\n3. (off) Aspirate(96ST) @Lynx\n    height = 70\n    \
+            "# Green Jeans recipe 1\nname = T\n\n3. (off) Aspirate(96SV) @Lynx\n    height = 70\n    \
              speed [Double] = 1.5\n    - old\n    @estimate = none\nWait @{0123}\n",
         )?;
         assert_eq!(r.name.as_deref(), Some("T"));
         assert_eq!(r.steps.len(), 2);
         let s = &r.steps[0];
         assert!(!s.enabled);
-        assert_eq!(s.command_name, "Aspirate(96ST)");
+        assert_eq!(s.command_name, "Aspirate(96SV)");
         assert_eq!(s.device, "Lynx");
         assert_eq!(s.set.len(), 2);
         assert_eq!(

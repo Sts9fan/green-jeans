@@ -264,12 +264,29 @@ fn a_liquid_waste_swapped_for_a_plate_becomes_a_plate() {
 
 #[test]
 fn a_disabled_tool_counts_as_missing() {
-    // MM4, 27 Nov 2026: IMCStips_1mL gj fixed opens with 96ST enabled, and
-    // not with it disabled (which also hides its command menu).
-    let base = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../test-workspaces");
+    // MM4, 27 Nov 2026: a method opens with its head enabled, and not with it
+    // disabled (which also hides its command menu).
+    let base =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../test-workspaces/LO491 gj 96SV");
     let Some(d) = data() else { return };
-    for (copy, expect_tool_errors) in [("LO491 gj 96ST on", false), ("LO491 gj 96ST off", true)] {
-        let Ok(ws) = Workspace::read(&base.join(copy)) else {
+    if !base.is_dir() {
+        return;
+    }
+    let off = std::env::temp_dir().join(format!("gj-96sv-off-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&off);
+    if mm4_format::edit::change_component(
+        &base,
+        "Lynx",
+        "96SV",
+        &[("Enabled".into(), "false".into())],
+        Some(&off),
+    )
+    .is_err()
+    {
+        return;
+    }
+    for (copy, expect_tool_errors) in [(&base, false), (&off, true)] {
+        let Ok(ws) = Workspace::read(copy) else {
             return;
         };
         let Some(m) = method(&ws, "IMCStips_1mL gj fixed.met") else {
@@ -283,13 +300,15 @@ fn a_disabled_tool_counts_as_missing() {
         assert_eq!(
             tool_errors,
             expect_tool_errors,
-            "{copy}: {:?}",
+            "{}: {:?}",
+            copy.display(),
             errors(&found)
         );
         if !expect_tool_errors {
-            assert!(errors(&found).is_empty(), "{copy}: {:?}", errors(&found));
+            assert!(errors(&found).is_empty(), "{:?}", errors(&found));
         }
     }
+    let _ = std::fs::remove_dir_all(&off);
 }
 
 #[test]
@@ -365,7 +384,8 @@ fn offered_fixes_clear_what_they_fix() {
         let left = compat::check(&fixed, &d.lo491, &inst, &d.catalog);
         assert!(!left.iter().any(|f| f.what == "location"), "{left:?}");
     }
-    // IMCStips: labware swapped; only the 96ST head (a config change) remains.
+    // IMCStips (LO491's original, written for a 96ST head): labware swapped;
+    // only the head (a config change) remains.
     if let Some(m) = method(&d.lo491, "IMCStips_1mL.met") {
         let (fixed, n) = fix_all(&m, &d.lo491, &inst, &d.catalog);
         assert!(n >= 2);

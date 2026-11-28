@@ -78,7 +78,10 @@ impl Templates {
     /// MCP server learn from by default. Returns how many workspaces.
     pub fn learn_near(folder: &std::path::Path) -> (Templates, usize) {
         let mut dirs = Vec::new();
-        if let Some(parent) = folder.parent() {
+        let full = folder
+            .canonicalize()
+            .unwrap_or_else(|_| folder.to_path_buf());
+        if let Some(parent) = full.parent() {
             crate::workspace::find_workspaces(parent, 0, &mut dirs);
         }
         if dirs.is_empty() {
@@ -301,4 +304,143 @@ impl CommandTemplate {
             other: example.other.clone(),
         })
     }
+}
+
+impl Templates {
+    /// The step redone for another head of the same device:
+    /// `Aspirate(96ST)` → `Aspirate(96SV)`, built from that command as real
+    /// methods have it (its id and parameters), keeping the step's values
+    /// wherever the new command has the parameter with the same type.
+    /// Returns the new step and what didn't carry over.
+    pub fn retarget(
+        &self,
+        class_name: &str,
+        step: &Step,
+        tool: &str,
+    ) -> Result<(Step, Vec<String>), String> {
+        let new_name = format!("{}({tool})", step.command());
+        let t = self.get(class_name, &new_name).ok_or_else(|| {
+            format!("no {new_name} step in the methods learned from, so its id isn't known")
+        })?;
+        let mut s = t.build(&step.device_id, &[])?;
+        s.enabled = step.enabled;
+        s.estimate_time = step.estimate_time.or(s.estimate_time);
+        let mut notes = Vec::new();
+        // Per-well values: the step's own wells, for the patterns the new command has.
+        let patterns: Vec<String> = s
+            .parameters
+            .iter()
+            .filter_map(|p| is_well_key(&p.key).map(str::to_owned))
+            .collect();
+        let had_wells = !patterns.is_empty();
+        s.parameters.retain(|p| is_well_key(&p.key).is_none());
+        for p in &step.parameters {
+            if p.key == "VID" {
+                continue;
+            }
+            if let Some(rest) = is_well_key(&p.key) {
+                if had_wells && patterns.iter().any(|x| x == rest) {
+                    s.parameters.push(p.clone());
+                } else if !notes
+                    .iter()
+                    .any(|n: &String| n.ends_with(&format!(" .{rest}")))
+                {
+                    notes.push(format!("per-well values dropped: .{rest}"));
+                }
+                continue;
+            }
+            let short = p
+                .key
+                .strip_suffix("String")
+                .filter(|k| s.parameters.iter().any(|q| q.key == *k))
+                .map(str::to_owned);
+            match s.parameters.iter_mut().find(|q| q.key == p.key) {
+                Some(q) => {
+                    let same_type = match (&q.value, &p.value) {
+                        (Some(a), Some(b)) => a.type_name() == b.type_name(),
+                        _ => true,
+                    };
+                    if same_type {
+                        q.value.clone_from(&p.value);
+                    } else {
+                        notes.push(format!(
+                            "{} has another type on {tool}; left at its usual value",
+                            p.key
+                        ));
+                    }
+                }
+                // `tipLoadForceString` on one head is `tipLoadForce` on another.
+                None if short.is_some() => {
+                    let k = short.unwrap_or_default();
+                    let raw = p.value.as_ref().map(Value::raw).unwrap_or_default();
+                    if let Some(q) = s.parameters.iter_mut().find(|q| q.key == k) {
+                        let ty = q.value.as_ref().map(|v| v.type_name().to_owned());
+                        match Value::parse(ty.as_deref(), &raw) {
+                            Value::Unparsed { .. } => notes.push(format!(
+                                "{} = {raw} couldn't become {k}; left at its usual value",
+                                p.key
+                            )),
+                            v => q.value = Some(v),
+                        }
+                    }
+                }
+                // Same command, another head: keep what the step says (dropping
+                // e.g. columnOffsetVariable would change what it does), but say so.
+                None => {
+                    notes.push(format!(
+                        "{} = {} kept, but no {new_name} step in our methods has it: check in MM4",
+                        p.key,
+                        p.value.as_ref().map(Value::raw).unwrap_or_default()
+                    ));
+                    s.parameters.push(p.clone());
+                }
+            }
+        }
+        for q in &s.parameters {
+            let carried = step
+                .parameters
+                .iter()
+                .any(|p| p.key == format!("{}String", q.key));
+            if q.key != "VID" && !carried && !step.parameters.iter().any(|p| p.key == q.key) {
+                notes.push(format!("{} is new on {tool}; at its usual value", q.key));
+            }
+        }
+        Ok((s, notes))
+    }
+}
+
+/// Every step of `device` that uses head `from` redone for head `to`
+/// (`Templates::retarget`). Steps whose command has no `to` version in the
+/// methods learned from are left as they are and reported.
+pub fn use_tool(
+    method: &crate::Method,
+    ws: &Workspace,
+    templates: &Templates,
+    device: &str,
+    from: &str,
+    to: &str,
+) -> (crate::Method, Vec<String>) {
+    let mut m = method.clone();
+    let mut notes = Vec::new();
+    let Some(dev) = ws.devices.iter().find(|d| d.name == device) else {
+        return (m, vec![format!("no device {device}")]);
+    };
+    let mut changed = 0;
+    for (i, s) in m.steps.iter_mut().enumerate() {
+        if !s.device_id.eq_ignore_ascii_case(&dev.id) || s.device_label() != Some(from) {
+            continue;
+        }
+        match templates.retarget(&dev.class_name, s, to) {
+            Ok((new, n)) => {
+                for x in n {
+                    notes.push(format!("step {i} {}: {x}", new.command_name));
+                }
+                *s = new;
+                changed += 1;
+            }
+            Err(e) => notes.push(format!("step {i} {} NOT converted: {e}", s.command_name)),
+        }
+    }
+    notes.insert(0, format!("{changed} step(s) moved from {from} to {to}"));
+    (m, notes)
 }

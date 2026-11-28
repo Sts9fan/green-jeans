@@ -1,14 +1,18 @@
 //! Green Jeans desktop app.
 //!
 //! `green-jeans [WORKSPACE] [--program-data DIR] [--method PATH] [--step N]
-//! [--fix-heads] [--screenshot OUT.bmp]`: open a workspace (and a method and step) at start;
+//! [--fix-heads] [--view steps|text|worktable] [--lynx COMPONENT]
+//! [--screenshot OUT.bmp]`: open a workspace (and a method and step) at start;
 //! `--screenshot` saves an image of the window and closes, for checking the UI.
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod agent;
 mod app;
+mod lynx;
 mod model;
+mod theme;
+mod worktable;
 
 /// What to open at start, from the command line.
 #[derive(Default)]
@@ -25,6 +29,10 @@ pub struct Start {
     pub show_agent: bool,
     /// Open the missing-heads window for the method at start.
     pub fix_heads: bool,
+    /// Start on this view: steps, text or worktable.
+    pub view: Option<String>,
+    /// Start in the Lynx builder (with this component picked, if given).
+    pub lynx: Option<String>,
 }
 
 fn parse_args() -> Start {
@@ -39,6 +47,8 @@ fn parse_args() -> Start {
             "--agent-run" => s.agent_run = args.next(),
             "--agent" => s.show_agent = true,
             "--fix-heads" => s.fix_heads = true,
+            "--view" => s.view = args.next(),
+            "--lynx" => s.lynx = Some(args.next().unwrap_or_default()),
             _ => s.workspace = Some(a),
         }
     }
@@ -63,7 +73,10 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "Green Jeans",
         options,
-        Box::new(move |_cc| Ok(Box::new(app::GreenJeans::new(start)))),
+        Box::new(move |cc| {
+            theme::apply(&cc.egui_ctx);
+            Ok(Box::new(app::GreenJeans::new(start)))
+        }),
     )
 }
 

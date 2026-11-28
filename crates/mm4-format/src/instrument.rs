@@ -339,11 +339,16 @@ fn holds_lists(dir: &Path) -> bool {
 ///   `<drive>/ProgramData/MethodManager4` and its neighbours that hold lists;
 /// - otherwise a folder near the workspace named for its instrument (the
 ///   first word of the workspace's folder name, e.g. `LO491` for
-///   "LO491 gj 96ST on") that holds `*.TipboxType.config` and the like,
+///   "LO491 gj 96SV") that holds `*.TipboxType.config` and the like,
 ///   e.g. one copied from the instrument's PC.
 ///
 /// The nearest match wins. Returns nothing when there is none.
 pub fn find_program_data(workspace: &Path) -> Vec<std::path::PathBuf> {
+    // Walking up needs the whole path, not a relative one.
+    let full = workspace
+        .canonicalize()
+        .unwrap_or_else(|_| workspace.to_path_buf());
+    let workspace = full.as_path();
     let mut found = Vec::new();
     // Installed MM4: the drive root is the folder that has ProgramData.
     for a in workspace.ancestors().skip(1) {
@@ -435,7 +440,7 @@ mod find_program_data_tests {
     #[test]
     fn finds_the_instruments_lists_near_a_workspace() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
-        let ws = root.join("test-workspaces/LO491 gj 96ST on");
+        let ws = root.join("test-workspaces/LO491 gj 96SV");
         if !ws.is_dir() {
             return;
         }

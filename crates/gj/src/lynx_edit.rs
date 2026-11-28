@@ -15,7 +15,7 @@ pub struct AddToolArgs {
     #[arg(long)]
     from: PathBuf,
     /// A tool to add; repeat for several. NAME or NAME=NEWNAME to add it
-    /// under another name (e.g. 96SV=96ST).
+    /// under another name (e.g. 96SV=96SV-2).
     #[arg(long = "tool", required = true)]
     tools: Vec<String>,
     /// Folder for the new workspace copy (must not exist yet).

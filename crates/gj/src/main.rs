@@ -61,6 +61,8 @@ enum Command {
     Export(recipe::ExportArgs),
     /// Build a method from a recipe.
     Build(recipe::BuildArgs),
+    /// Move a method's steps from one head to another (e.g. 96ST to 96SV).
+    UseTool(recipe::UseToolArgs),
     /// Run the Green Jeans MCP server on stdin/stdout, for agents.
     Mcp,
 }
@@ -102,6 +104,7 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
         Command::Deploy(args) => lynx_edit::deploy(&args),
         Command::Export(args) => recipe::export(&args),
         Command::Build(args) => recipe::build(&args),
+        Command::UseTool(args) => recipe::use_tool(&args),
         Command::Mcp => {
             gj_mcp::serve()?;
             Ok(ExitCode::SUCCESS)

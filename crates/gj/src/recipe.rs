@@ -152,6 +152,91 @@ pub fn same(a: &Method, b: &Method) -> bool {
     norm(a) == norm(b)
 }
 
+#[derive(clap::Args)]
+pub struct UseToolArgs {
+    /// The method to convert.
+    method: PathBuf,
+    /// The workspace to convert it for. Default: the one it's in.
+    #[arg(long)]
+    workspace: Option<PathBuf>,
+    /// The device whose head changes.
+    #[arg(long, default_value = "Lynx")]
+    device: String,
+    /// The head the method uses now, e.g. 96ST.
+    #[arg(long)]
+    from: String,
+    /// The head to use instead, e.g. 96SV.
+    #[arg(long)]
+    to: String,
+    /// More workspaces to learn commands from (ones that use the new head).
+    #[arg(long = "learn-from")]
+    learn_from: Vec<PathBuf>,
+    /// Where to write the converted method. Default: NAME <to>.met beside it.
+    /// Giving the method's own path replaces it (the old one is kept as .met.bak).
+    #[arg(long)]
+    out: Option<PathBuf>,
+    /// Remove steps that can't be moved to the new head (each is listed),
+    /// so the method opens; otherwise they stay and MM4 won't open it.
+    #[arg(long)]
+    remove_unconverted: bool,
+}
+
+/// `gj use-tool`: move a method's steps from one head to another.
+pub fn use_tool(a: &UseToolArgs) -> CliResult<ExitCode> {
+    let ws_dir = a
+        .workspace
+        .clone()
+        .or_else(|| workspace_of(&a.method))
+        .ok_or("the method isn't in a workspace; give --workspace")?;
+    let ws = Workspace::read(&ws_dir)?;
+    let mut dirs = Vec::new();
+    if let Some(parent) = ws_dir.parent() {
+        mm4_format::workspace::find_workspaces(parent, 0, &mut dirs);
+    }
+    for d in &a.learn_from {
+        mm4_format::workspace::find_workspaces(d, 0, &mut dirs);
+    }
+    dirs.push(ws_dir.clone());
+    let wss: Vec<Workspace> = dirs
+        .iter()
+        .filter_map(|d| Workspace::read(d).ok())
+        .collect();
+    let templates = Templates::learn(&wss);
+    let m = Method::read(&a.method)?;
+    let (mut new, notes) =
+        mm4_format::templates::use_tool(&m, &ws, &templates, &a.device, &a.from, &a.to);
+    if a.remove_unconverted {
+        let before = new.steps.len();
+        let mut i = 0;
+        new.steps.retain(|s| {
+            let keep = s.device_label() != Some(a.from.as_str());
+            if !keep {
+                println!("removed step {i} {} (no {} version)", s.command_name, a.to);
+            }
+            i += 1;
+            keep
+        });
+        if new.steps.len() != before {
+            println!("(later step numbers move up)");
+        }
+    }
+    for n in &notes {
+        println!("{n}");
+    }
+    let stem = a
+        .method
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "method".into());
+    let out = a
+        .out
+        .clone()
+        .unwrap_or_else(|| a.method.with_file_name(format!("{stem} {}.met", a.to)));
+    new.save(&out)?;
+    println!("Wrote {}", out.display());
+    Ok(ExitCode::SUCCESS)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

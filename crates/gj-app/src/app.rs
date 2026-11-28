@@ -39,6 +39,18 @@ pub struct GreenJeans {
     deploy: Option<DeployForm>,
     /// Steps copied or cut, for Paste.
     clip: Vec<mm4_format::Step>,
+    /// Which view the middle of the window shows.
+    view: View,
+    /// Methods, or the Lynx builder.
+    mode: Mode,
+    /// The method as recipe text (Text view), and what it was made from.
+    recipe_text: String,
+    recipe_for: Option<PathBuf>,
+    recipe_note: String,
+    worktable: crate::worktable::View,
+    /// The layout label picked on the worktable; its steps are marked.
+    wt_label: Option<String>,
+    lynx: crate::lynx::Builder,
     /// ProgramData was found from the workspace (not chosen by hand).
     program_data_auto: bool,
     /// Workspaces opened before, newest first.
@@ -120,6 +132,23 @@ struct ToolRow {
     enable: bool,
     /// The source to bring it from (index into `sources`).
     pick: Option<usize>,
+    /// Or: move the method's steps to this head the workspace has.
+    instead: Option<String>,
+    /// The workspace's enabled heads on that device, for `instead`.
+    heads: Vec<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum View {
+    Steps,
+    Text,
+    Worktable,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Methods,
+    Lynx,
 }
 
 /// Things done to the selected step (and Undo/Redo).
@@ -149,7 +178,7 @@ struct DeployForm {
 /// MM4's Workspaces folder on the Windows VM, when it's mounted.
 const VM_WORKSPACES: &str = "/Volumes/[C] Windows 11.hidden/MethodManager4/Workspaces";
 
-/// "96SV as 96ST — PipetteTool in LO111 MagTool/Configuration/Lynx.config".
+/// "96SV — PipetteTool in LO111 MagTool/Configuration/Lynx.config".
 fn source_label(s: &(String, PathBuf, String, String), tool: &str) -> String {
     let (_, file, kind, name) = s;
     let short: Vec<_> = file
@@ -272,11 +301,28 @@ impl GreenJeans {
             tool_fix: None,
             deploy: None,
             clip: Vec::new(),
+            view: View::Steps,
+            mode: Mode::Methods,
+            recipe_text: String::new(),
+            recipe_for: None,
+            recipe_note: String::new(),
+            worktable: crate::worktable::View::default(),
+            wt_label: None,
+            lynx: crate::lynx::Builder::default(),
             program_data_auto: start.program_data.is_none(),
             recent: load_recent(),
             choose_workspace: Vec::new(),
         };
         app.chat.open = start.show_agent;
+        app.view = match start.view.as_deref() {
+            Some("text") => View::Text,
+            Some("worktable") => View::Worktable,
+            _ => View::Steps,
+        };
+        if let Some(c) = &start.lynx {
+            app.mode = Mode::Lynx;
+            app.lynx.selected = (!c.is_empty()).then(|| c.clone());
+        }
         if start.workspace.is_some() {
             app.open_workspace();
             if let Some(m) = start.method {
@@ -974,6 +1020,10 @@ impl GreenJeans {
                 }
             });
             ui.separator();
+            ui.selectable_value(&mut self.mode, Mode::Methods, "Methods");
+            ui.selectable_value(&mut self.mode, Mode::Lynx, "Lynx builder")
+                .on_hover_text("See and change the instrument configuration (Lynx.config)");
+            ui.separator();
             let label = if self.chat.agent.is_some() {
                 "Agent ●"
             } else {
@@ -998,6 +1048,10 @@ impl GreenJeans {
         for d in &l.ws.devices {
             ui.label(RichText::new(format!("{} · {}", d.name, d.class_name)).small());
         }
+        let mut new = false;
+        ui.horizontal(|ui| {
+            new = ui.button("+ New method").clicked();
+        });
         ui.separator();
         let mut open_draft = None;
         if !self.chat.seen.is_empty() {
@@ -1013,6 +1067,10 @@ impl GreenJeans {
                 }
             }
             ui.separator();
+        }
+        if new {
+            self.new_method();
+            return;
         }
         if let Some(name) = open_draft {
             self.open_agent_draft(&name);
@@ -1052,6 +1110,204 @@ impl GreenJeans {
         if let Some(rel) = clicked {
             self.open_method(rel);
         }
+    }
+
+    /// Carry out a Lynx builder change in a workspace copy, then reopen.
+    fn lynx_action(&mut self, a: crate::lynx::Action) {
+        use crate::lynx::Action;
+        let Some(l) = &self.loaded else { return };
+        let ws = l.ws.folder.clone();
+        let in_place = ws.join("gj-changes.txt").is_file();
+        let out = if in_place {
+            None
+        } else {
+            Some(ws.with_file_name(unique_name(&ws, &format!("{} gj lynx", l.ws.name))))
+        };
+        let result = match &a {
+            Action::Change {
+                device,
+                component,
+                changes,
+            } => edit::change_component(&ws, device, component, changes, out.as_deref()),
+            Action::Remove { device, component } => {
+                edit::remove_component(&ws, device, component, out.as_deref())
+            }
+            Action::Add { device, from, spec } => edit::add_tool(&edit::AddToolArgs {
+                workspace: ws.clone(),
+                from: from.clone(),
+                tools: vec![spec.clone()],
+                out: out.clone().unwrap_or_else(|| ws.clone()),
+                disabled: false,
+                device: device.clone(),
+            }),
+        };
+        match result {
+            Ok(lines) => {
+                self.output = lines.join("\n");
+                let target = out.unwrap_or(ws);
+                let draft = self.draft.take();
+                self.workspace_text = target.display().to_string();
+                self.open_workspace();
+                self.draft = draft;
+                self.recheck();
+                self.lynx.selected = match &a {
+                    Action::Remove { .. } => None,
+                    Action::Change { component, .. } => Some(component.clone()),
+                    Action::Add { spec, .. } => Some(
+                        spec.split_once('=')
+                            .map_or(spec.as_str(), |(_, b)| b)
+                            .to_owned(),
+                    ),
+                };
+                self.lynx.edits_for = None;
+                self.lynx.confirm_remove = false;
+                self.status = format!(
+                    "{} Deploy to MM4… puts it on the instrument.",
+                    if in_place {
+                        format!("Changed {}.", target.display())
+                    } else {
+                        format!("Made the copy {} with the change.", target.display())
+                    }
+                );
+            }
+            Err(e) => self.status = format!("Not changed: {e}"),
+        }
+    }
+
+    /// Start a new, empty method (edit it in Text or with Add step).
+    fn new_method(&mut self) {
+        let Some(l) = &self.loaded else { return };
+        let m = mm4_format::recipe::empty_method();
+        let findings = l.check(&m);
+        self.draft = Some(Draft::new(
+            m,
+            PathBuf::from("New method.met"),
+            true,
+            findings,
+        ));
+        self.selected = None;
+        self.edit = None;
+        self.recipe_for = None;
+        self.view = View::Text;
+        self.recipe_text = format!(
+            "{}\n# A new method. One `Command @Device` line per step, its parameters\n\
+             # under it as `key = value`. Apply text, then Save as….\n\nComment @Logic\n    Comment = New method\n",
+            mm4_format::recipe::HEADER
+        );
+        self.recipe_note.clear();
+        self.status = "New method: write it as text, or use Add step.".into();
+    }
+
+    /// The method as recipe text, editable; Apply turns it back into steps.
+    fn recipe_view(&mut self, ui: &mut egui::Ui) {
+        let (Some(l), Some(d)) = (&self.loaded, &mut self.draft) else {
+            return;
+        };
+        let mut refresh = self.recipe_for.as_ref() != Some(&d.rel) || self.recipe_text.is_empty();
+        let mut apply = false;
+        let mut full = false;
+        ui.horizontal(|ui| {
+            apply = ui
+                .button("Apply text")
+                .on_hover_text("Rebuild the method's steps from this text (Undo goes back)")
+                .clicked();
+            if ui.button("Reload from method").clicked() {
+                refresh = true;
+            }
+            if ui
+                .button("Show every parameter")
+                .on_hover_text("Write all parameters, not only those that differ from the usual")
+                .clicked()
+            {
+                refresh = true;
+                full = true;
+            }
+            if ui.button("Save recipe…").clicked() {
+                let stem = d
+                    .rel
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "method".into());
+                if let Some(p) = rfd::FileDialog::new()
+                    .set_file_name(format!("{stem}.recipe"))
+                    .add_filter("Recipe", &["recipe", "txt"])
+                    .save_file()
+                {
+                    self.recipe_note = match std::fs::write(&p, &self.recipe_text) {
+                        Ok(()) => format!("Saved {}", p.display()),
+                        Err(e) => format!("Not saved: {e}"),
+                    };
+                }
+            }
+            if ui.button("Open recipe…").clicked() {
+                if let Some(p) = rfd::FileDialog::new()
+                    .add_filter("Recipe", &["recipe", "txt"])
+                    .pick_file()
+                {
+                    match std::fs::read_to_string(&p) {
+                        Ok(t) => {
+                            self.recipe_text = t;
+                            self.recipe_note =
+                                format!("Opened {}; Apply text to use it.", p.display());
+                        }
+                        Err(e) => self.recipe_note = format!("Couldn't read it: {e}"),
+                    }
+                }
+            }
+        });
+        if refresh {
+            match mm4_format::recipe::export(&d.method, &l.ws, &l.templates, full, None) {
+                Ok(t) => {
+                    self.recipe_text = t;
+                    self.recipe_note.clear();
+                }
+                Err(e) => self.recipe_note = e,
+            }
+            self.recipe_for = Some(d.rel.clone());
+        }
+        if apply {
+            let built = mm4_format::recipe::parse(&self.recipe_text).and_then(|r| {
+                mm4_format::recipe::assemble(&r, &l.ws, &l.templates, Some(d.method.clone()))
+            });
+            match built {
+                Ok((m, notes)) => {
+                    let n = m.steps.len();
+                    d.method = m;
+                    d.changed();
+                    d.findings = l.check(&d.method);
+                    self.recipe_note = if notes.is_empty() {
+                        format!("Applied: {n} steps.")
+                    } else {
+                        format!("Applied: {n} steps. {}", notes.join("; "))
+                    };
+                    self.selected = None;
+                    self.edit = None;
+                }
+                Err(e) => self.recipe_note = e,
+            }
+        }
+        if !self.recipe_note.is_empty() {
+            let bad = self.recipe_note.starts_with("line ") || self.recipe_note.contains(": line ");
+            ui.label(RichText::new(&self.recipe_note).color(if bad { RED } else { GREEN }));
+        }
+        egui::ScrollArea::both().id_salt("recipe").show(ui, |ui| {
+            ui.add(
+                egui::TextEdit::multiline(&mut self.recipe_text)
+                    .code_editor()
+                    .desired_width(f32::INFINITY)
+                    .desired_rows(40),
+            );
+        });
+    }
+
+    fn worktable_view(&mut self, ui: &mut egui::Ui) {
+        let Some(l) = &self.loaded else { return };
+        let places = self
+            .draft
+            .as_ref()
+            .map(|d| compat::placements(&d.method, &l.inst))
+            .unwrap_or_default();
+        crate::worktable::show(ui, &mut self.worktable, &l.ws, &places, &mut self.wt_label);
     }
 
     fn step_list(&mut self, ui: &mut egui::Ui) {
@@ -1158,6 +1414,15 @@ impl GreenJeans {
                 if !s.enabled {
                     text.push_str("  (disabled)");
                 }
+                if let Some(label) = &self.wt_label {
+                    let uses = s.parameters.iter().any(|p| {
+                        p.value.as_ref().and_then(mm4_format::Value::as_text)
+                            == Some(label.as_str())
+                    });
+                    if uses {
+                        text.push_str(&format!("   ◆ {label}"));
+                    }
+                }
                 let mut rt = RichText::new(text).monospace();
                 rt = match (worst, s.enabled) {
                     (Some(Level::Error), _) => rt.color(RED),
@@ -1221,11 +1486,29 @@ impl GreenJeans {
                 _ => continue,
             };
             if !rows.iter().any(|r| &r.device == device && &r.tool == tool) {
+                let heads = l
+                    .inst
+                    .components
+                    .get(device)
+                    .map(|cs| {
+                        cs.iter()
+                            .filter(|c| c.kind == "PipetteTool" && &c.name != tool)
+                            .filter(|c| {
+                                !c.settings
+                                    .iter()
+                                    .any(|(k, v)| k == "Enabled" && v.eq_ignore_ascii_case("false"))
+                            })
+                            .map(|c| c.name.clone())
+                            .collect()
+                    })
+                    .unwrap_or_default();
                 rows.push(ToolRow {
                     device: device.clone(),
                     tool: tool.clone(),
                     enable,
                     pick: None,
+                    instead: None,
+                    heads,
                 });
             }
         }
@@ -1286,7 +1569,36 @@ impl GreenJeans {
                     .show(ui, |ui| {
                         for (ri, r) in tf.rows.iter_mut().enumerate() {
                             ui.label(RichText::new(format!("{} · {}", r.tool, r.device)).strong());
-                            if r.enable {
+                            if !r.heads.is_empty() {
+                                ui.vertical(|ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.radio_value(&mut r.instead, None, if r.enable {
+                                            "Enable it"
+                                        } else {
+                                            "Bring it in"
+                                        });
+                                        for h in &r.heads {
+                                            ui.radio_value(
+                                                &mut r.instead,
+                                                Some(h.clone()),
+                                                format!("Use {h} instead"),
+                                            )
+                                            .on_hover_text(format!(
+                                                "Move the method's {} steps to {h}, as real {h} steps (no workspace copy)",
+                                                r.tool
+                                            ));
+                                        }
+                                    });
+                                });
+                                ui.end_row();
+                                ui.label("");
+                            }
+                            if let Some(h) = &r.instead {
+                                ui.label(format!(
+                                    "The method's {} steps become {h} steps; values are kept where {h} has the parameter.",
+                                    r.tool
+                                ));
+                            } else if r.enable {
                                 ui.label("It's there but disabled: enable it.");
                             } else {
                                 let text = r.pick.and_then(|i| tf.sources.get(i)).map_or_else(
@@ -1321,8 +1633,8 @@ impl GreenJeans {
                 }
                 ui.label(
                     RichText::new(
-                        "A head with another name is added under the name the method uses \
-                         (e.g. 96SV as 96ST). Axes it needs come with it.",
+                        "A head with another name is added under the name the method uses. \
+                         Axes it needs come with it.",
                     )
                     .small()
                     .weak(),
@@ -1332,10 +1644,19 @@ impl GreenJeans {
                     ui.label("New workspace copy");
                     ui.add(egui::TextEdit::singleline(&mut tf.out_name).desired_width(360.0));
                 });
-                let ready = tf.rows.iter().all(|r| r.enable || r.pick.is_some())
-                    && !tf.out_name.trim().is_empty();
+                let copy_needed = tf.rows.iter().any(|r| r.instead.is_none());
+                let ready = tf
+                    .rows
+                    .iter()
+                    .all(|r| r.enable || r.pick.is_some() || r.instead.is_some())
+                    && (!copy_needed || !tf.out_name.trim().is_empty());
+                let label = if copy_needed {
+                    "Make the copy and reopen there"
+                } else {
+                    "Convert the method"
+                };
                 if ui
-                    .add_enabled(ready, egui::Button::new("Make the copy and reopen there"))
+                    .add_enabled(ready, egui::Button::new(label))
                     .clicked()
                 {
                     make = true;
@@ -1386,6 +1707,50 @@ impl GreenJeans {
     /// Make the workspace copy with the heads, then reopen the workspace and
     /// the method (as it is on screen, edits included) from the copy.
     fn make_tool_copy(&mut self) {
+        // First, heads the method moves to (a method change, no copy).
+        let moves: Vec<(String, String, String)> = self
+            .tool_fix
+            .as_ref()
+            .map(|tf| {
+                tf.rows
+                    .iter()
+                    .filter_map(|r| {
+                        r.instead
+                            .clone()
+                            .map(|h| (r.device.clone(), r.tool.clone(), h))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        if !moves.is_empty() {
+            let (Some(l), Some(d)) = (&self.loaded, &mut self.draft) else {
+                return;
+            };
+            let mut log = Vec::new();
+            for (device, from, to) in &moves {
+                let (m, notes) = mm4_format::templates::use_tool(
+                    &d.method,
+                    &l.ws,
+                    &l.templates,
+                    device,
+                    from,
+                    to,
+                );
+                d.method = m;
+                log.extend(notes);
+            }
+            d.changed();
+            self.output = log.join("\n");
+            self.recheck();
+            if let Some(tf) = &mut self.tool_fix {
+                tf.rows.retain(|r| r.instead.is_none());
+            }
+            if self.tool_fix.as_ref().is_some_and(|tf| tf.rows.is_empty()) {
+                self.tool_fix = None;
+                self.status = "Converted the method (details below). Save as… to keep it.".into();
+                return;
+            }
+        }
         let (Some(tf), Some(l)) = (&self.tool_fix, &self.loaded) else {
             return;
         };
@@ -2139,6 +2504,24 @@ impl eframe::App for GreenJeans {
                         ui.add(egui::Label::new(RichText::new(&self.output).monospace()).wrap());
                     });
             });
+        if self.mode == Mode::Lynx {
+            egui::CentralPanel::default().show(ui, |ui| {
+                let action = match &self.loaded {
+                    Some(l) => self.lynx.ui(ui, l),
+                    None => {
+                        ui.label("Open a workspace to see its instrument configuration.");
+                        None
+                    }
+                };
+                if let Some(a) = action {
+                    self.lynx_action(a);
+                }
+            });
+            let ctx = ui.ctx().clone();
+            self.choose_workspace_window(&ctx);
+            self.deploy_window(&ctx);
+            return;
+        }
         egui::Panel::left("methods")
             .resizable(true)
             .default_size(300.0)
@@ -2160,7 +2543,20 @@ impl eframe::App for GreenJeans {
                 self.step_editor(ui);
             });
         egui::CentralPanel::default().show(ui, |ui| {
-            self.step_list(ui);
+            if self.draft.is_some() {
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut self.view, View::Steps, "Steps");
+                    ui.selectable_value(&mut self.view, View::Text, "Text")
+                        .on_hover_text("The method as a recipe: edit it as text");
+                    ui.selectable_value(&mut self.view, View::Worktable, "Worktable");
+                });
+                ui.add_space(4.0);
+            }
+            match self.view {
+                View::Steps => self.step_list(ui),
+                View::Text => self.recipe_view(ui),
+                View::Worktable => self.worktable_view(ui),
+            }
         });
         let ctx = ui.ctx().clone();
         self.step_keys(&ctx);
@@ -2226,34 +2622,36 @@ mod tests {
         })
     }
 
-    /// LO491 lacks the 96ST head; bring LO111 MagTool's 96SV as 96ST.
+    /// A copy of the 96SV workspace without its 96SV head: the window
+    /// offers LO111 MagTool's 96SV and makes a copy with it.
     #[test]
     fn adds_a_missing_head_from_another_config() -> R {
         let (Some(ws), Some(other)) = (
-            data("target/MethodManager4/Workspaces/LO491"),
+            data("test-workspaces/LO491 gj 96SV"),
             data("target/LO111 MagTool/Configuration/Lynx.config"),
         ) else {
             return Ok(());
         };
         let dir = scratch("add")?;
         copy_tree(&ws, &dir.join("LO491"))?;
+        edit::remove_component(&dir.join("LO491"), "Lynx", "96SV", None)
+            .map_err(|e| e.to_string())?;
         std::fs::copy(other, dir.join("Lynx.config"))?;
-        let mut app = open(&dir.join("LO491"), "IMCStips_1mL.met");
+        let mut app = open(&dir.join("LO491"), "IMCStips_1mL gj fixed.met");
         assert!(tool_errors(&app) > 0);
         app.open_tool_fix();
         let tf = app.tool_fix.as_mut().ok_or("no window")?;
         assert_eq!(tf.rows.len(), 1);
-        assert_eq!(tf.rows[0].tool, "96ST");
+        assert_eq!(tf.rows[0].tool, "96SV");
         assert!(!tf.rows[0].enable);
-        let i = tf
-            .sources
-            .iter()
-            .position(|s| s.3 == "96SV" && s.1.ends_with("Lynx.config"))
-            .ok_or("96SV not offered")?;
-        tf.rows[0].pick = Some(i);
-        assert_eq!(tf.out_name, "LO491 gj 96ST");
+        let picked = tf.rows[0]
+            .pick
+            .and_then(|i| tf.sources.get(i))
+            .ok_or("no default source")?;
+        assert_eq!(picked.3, "96SV");
+        assert!(tf.out_name.ends_with("gj 96SV"), "{}", tf.out_name);
+        let out = dir.join(&tf.out_name);
         app.make_tool_copy();
-        let out = dir.join("LO491 gj 96ST");
         assert!(out.join("gj-changes.txt").is_file(), "{}", app.status);
         assert_eq!(app.loaded.as_ref().map(|l| l.ws.folder.clone()), Some(out));
         assert_eq!(tool_errors(&app), 0, "{}", app.status);
@@ -2262,14 +2660,22 @@ mod tests {
         Ok(())
     }
 
-    /// "96ST off" has the head but disabled: enable it in a copy.
+    /// The head is there but disabled: enable it in a copy.
     #[test]
     fn enables_a_disabled_head() -> R {
-        let Some(ws) = data("test-workspaces/LO491 gj 96ST off") else {
+        let Some(ws) = data("test-workspaces/LO491 gj 96SV") else {
             return Ok(());
         };
         let dir = scratch("enable")?;
         copy_tree(&ws, &dir.join("off"))?;
+        edit::change_component(
+            &dir.join("off"),
+            "Lynx",
+            "96SV",
+            &[("Enabled".into(), "false".into())],
+            None,
+        )
+        .map_err(|e| e.to_string())?;
         let mut app = open(&dir.join("off"), "IMCStips_1mL gj fixed.met");
         assert!(tool_errors(&app) > 0);
         app.open_tool_fix();
@@ -2285,6 +2691,48 @@ mod tests {
                 .count()
         });
         assert_eq!(errors, 0, "{}", app.status);
+        std::fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    /// LO491's original IMCStips is written for 96ST; the window can move
+    /// it to the 96SV head the 96SV workspace has, without a copy.
+    #[test]
+    fn moves_a_method_to_the_head_the_workspace_has() -> R {
+        let (Some(ws), Some(orig)) = (
+            data("test-workspaces/LO491 gj 96SV"),
+            data("target/MethodManager4/Workspaces/LO491/Methods/IMCStips_1mL.met"),
+        ) else {
+            return Ok(());
+        };
+        let dir = scratch("move")?;
+        copy_tree(&ws, &dir.join("ws"))?;
+        std::fs::copy(orig, dir.join("ws/Methods/old.met"))?;
+        // Learn 96SV commands from LO111 too.
+        if let Some(lo111) = data("test-workspaces/LO111 gj gripper") {
+            copy_tree(&lo111, &dir.join("LO111"))?;
+        }
+        let mut app = open(&dir.join("ws"), "old.met");
+        assert!(tool_errors(&app) > 0);
+        app.open_tool_fix();
+        let tf = app.tool_fix.as_mut().ok_or("no window")?;
+        assert!(
+            tf.rows[0].heads.contains(&"96SV".to_owned()),
+            "{:?}",
+            tf.rows[0].heads
+        );
+        tf.rows[0].instead = Some("96SV".into());
+        app.make_tool_copy();
+        assert!(app.tool_fix.is_none(), "{}", app.status);
+        // Only Set Tip Type has no 96SV version.
+        let left: Vec<_> = app.draft.as_ref().map_or(Vec::new(), |d| {
+            d.findings
+                .iter()
+                .filter(|f| f.what == "tool")
+                .map(|f| f.message.clone())
+                .collect()
+        });
+        assert!(left.iter().all(|m| m.contains("Set Tip Type")), "{left:?}");
         std::fs::remove_dir_all(dir)?;
         Ok(())
     }

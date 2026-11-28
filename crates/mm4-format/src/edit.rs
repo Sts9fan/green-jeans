@@ -19,7 +19,7 @@ pub struct AddToolArgs {
     /// The config file that has the tools, e.g. another instrument's Lynx.config.
     pub from: PathBuf,
     /// A tool to add; repeat for several. NAME or NAME=NEWNAME to add it
-    /// under another name (e.g. 96SV=96ST).
+    /// under another name (e.g. 96SV=96SV-2).
     pub tools: Vec<String>,
     /// Folder for the new workspace copy (must not exist yet).
     pub out: PathBuf,
@@ -404,9 +404,9 @@ mod tests {
         let els = elements(config)?;
         assert_eq!(els.len(), 1);
         assert_eq!(setting(&els[0], "PlungerAxis"), Some("Head Motor"));
-        let text = set_field(&els[0].text, "Name", "96ST").unwrap_or_default();
+        let text = set_field(&els[0].text, "Name", "96SV-2").unwrap_or_default();
         let text = set_field(&text, "Enabled", "false").unwrap_or_default();
-        assert!(text.contains("<Name>96ST</Name>") && text.contains("<Enabled>false</Enabled>"));
+        assert!(text.contains("<Name>96SV-2</Name>") && text.contains("<Enabled>false</Enabled>"));
         assert!(text.starts_with("<PipetteTool>") && text.ends_with("</PipetteTool>"));
         assert!(!text.contains("<!--"));
         assert_eq!(strip_comments("a<!-- x -->b<!--y-->c"), "abc");
@@ -931,5 +931,156 @@ fn collect_workspaces(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
     dirs.sort();
     for d in dirs {
         collect_workspaces(&d, depth + 1, out);
+    }
+}
+
+/// The folder to change: a new copy at `out`, or `workspace` itself when
+/// it's a copy gj made.
+fn copy_target(workspace: &Path, out: Option<&Path>) -> EditResult<PathBuf> {
+    match out {
+        Some(out) => {
+            if out.exists() {
+                return Err(
+                    format!("{} already exists; choose a new folder", out.display()).into(),
+                );
+            }
+            let mut budget = MAX_COPY_BYTES;
+            copy_dir(workspace, out, &mut budget)?;
+            Ok(out.to_path_buf())
+        }
+        None if made_by_gj(workspace) => Ok(workspace.to_path_buf()),
+        None => Err("not a gj-made copy; give a folder for a new copy".into()),
+    }
+}
+
+fn xml_escape(v: &str) -> String {
+    v.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+fn record(ws: &Path, from: &Path, line: &str) -> EditResult<()> {
+    let path = ws.join("gj-changes.txt");
+    let mut prior = std::fs::read_to_string(&path)
+        .unwrap_or_else(|_| format!("Made by gj from {}\r\n", from.display()));
+    prior.push_str(line);
+    prior.push_str("\r\n");
+    std::fs::write(&path, prior)?;
+    Ok(())
+}
+
+/// Change settings of one component (`<Tag>value</Tag>` inside it) in a
+/// device config, in a workspace copy. Each tag must appear once in the
+/// component, so nothing nested is changed by mistake.
+pub fn change_component(
+    workspace: &Path,
+    device: &str,
+    component: &str,
+    changes: &[(String, String)],
+    out: Option<&Path>,
+) -> EditResult<Vec<String>> {
+    let rel = Path::new("Configuration").join(format!("{device}.config"));
+    let text = crate::text::read_text(&workspace.join(&rel))?;
+    let el = elements(&text)?
+        .into_iter()
+        .find(|e| e.name == component)
+        .ok_or_else(|| format!("{device}.config has no {component}"))?;
+    let mut new_el = el.text.clone();
+    let mut log = Vec::new();
+    for (tag, value) in changes {
+        let n = new_el.matches(&format!("<{tag}>")).count();
+        if n != 1 {
+            return Err(format!(
+                "{component}'s {tag} appears {n} times; change it in the file by hand"
+            )
+            .into());
+        }
+        new_el = set_field(&new_el, tag, &xml_escape(value)).ok_or("no such setting")?;
+        log.push(format!("  {component}: {tag} = {value}"));
+    }
+    let new_text = text.replacen(&el.text, &new_el, 1);
+    elements(&new_text)?;
+    let ws = copy_target(workspace, out)?;
+    let path = ws.join(&rel);
+    write_like(&path, &path, &new_text)?;
+    for l in &log {
+        record(&ws, workspace, &format!("changed {}", l.trim()))?;
+    }
+    log.insert(0, format!("Changed {} in {}:", component, path.display()));
+    Ok(log)
+}
+
+/// Remove one component from a device config, in a workspace copy.
+pub fn remove_component(
+    workspace: &Path,
+    device: &str,
+    component: &str,
+    out: Option<&Path>,
+) -> EditResult<Vec<String>> {
+    let rel = Path::new("Configuration").join(format!("{device}.config"));
+    let text = crate::text::read_text(&workspace.join(&rel))?;
+    let el = elements(&text)?
+        .into_iter()
+        .find(|e| e.name == component)
+        .ok_or_else(|| format!("{device}.config has no {component}"))?;
+    // Take the element's own line(s) out, with the line break before it.
+    let start = text.find(&el.text).ok_or("element not found")?;
+    let mut line_start = text[..start].rfind('\n').unwrap_or(start);
+    if text[..line_start].ends_with('\r') {
+        line_start -= 1;
+    }
+    let end = start + el.text.len();
+    let new_text = format!("{}{}", &text[..line_start], &text[end..]);
+    elements(&new_text)?;
+    let ws = copy_target(workspace, out)?;
+    let path = ws.join(&rel);
+    write_like(&path, &path, &new_text)?;
+    record(
+        &ws,
+        workspace,
+        &format!("  removed {} {component}", el.kind),
+    )?;
+    Ok(vec![format!(
+        "Removed {} {component} from {}",
+        el.kind,
+        path.display()
+    )])
+}
+
+#[cfg(test)]
+mod component_tests {
+    use super::*;
+
+    #[test]
+    fn changes_and_removes_components_in_a_copy() -> EditResult<()> {
+        let src =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../test-workspaces/LO491 gj 96SV");
+        if !src.is_dir() {
+            return Ok(());
+        }
+        let out = std::env::temp_dir().join(format!("gj-comp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&out);
+        change_component(
+            &src,
+            "Lynx",
+            "96SV",
+            &[("Enabled".into(), "false".into())],
+            Some(&out),
+        )?;
+        let cfg = crate::text::read_text(&out.join("Configuration/Lynx.config"))?;
+        let el = elements(&cfg)?
+            .into_iter()
+            .find(|e| e.name == "96SV")
+            .ok_or("gone")?;
+        assert_eq!(setting(&el, "Enabled"), Some("false"));
+        let before = elements(&cfg)?.len();
+        remove_component(&out, "Lynx", "96SV", None)?;
+        let cfg = crate::text::read_text(&out.join("Configuration/Lynx.config"))?;
+        assert_eq!(elements(&cfg)?.len(), before - 1);
+        assert!(std::fs::read_to_string(out.join("gj-changes.txt"))?.contains("removed"));
+        let raw = std::fs::read(out.join("Configuration/Lynx.config"))?;
+        assert!(!raw.windows(2).any(|w| w == b"\r\r"), "stray CR");
+        std::fs::remove_dir_all(&out)?;
+        Ok(())
     }
 }

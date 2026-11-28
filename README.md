@@ -28,7 +28,7 @@ cargo run --release -p gj-app -- [WORKSPACE] [--program-data DIR] [--method PATH
 **Open workspace…** takes a workspace folder, or a folder of them (pick one
 from the list); **Recent** reopens one. MM4's ProgramData lists (tip boxes, tip
 types) are found from the workspace: an installed MM4's ProgramData, or a
-folder nearby named for the instrument (`LO491` for "LO491 gj 96ST on") holding
+folder nearby named for the instrument (`LO491` for "LO491 gj 96SV") holding
 `*.TipboxType.config` and the like. `⋯` picks one by hand. `gj` and the MCP
 server find it the same way when `--program-data` isn't given. Every method
 is marked ✓ or ✗ for whether MM4 will open it here. Pick a method to see its
@@ -37,9 +37,9 @@ wrong with it and edit its parameters. Problems gj knows how to fix have a
 button or a list right beside them: use the workspace's device of the same
 kind, relink labware by name, swap in another labware type, replace a missing
 location or profile name everywhere, or enable a disabled End If.
-A missing or disabled head (96ST, VVP96, …) opens **Missing heads**: pick
+A missing or disabled head (96SV, VVP96, …) opens **Missing heads**: pick
 where to bring each head from (other workspaces' configs and their `.bak`s are
-offered, or browse for one; 96SV can come in as 96ST), and Green Jeans makes a
+offered, or browse for one; a head can come in under the name the method uses), and Green Jeans makes a
 copy of the workspace with them and reopens the method there. **Deploy to
 MM4…** copies a workspace Green Jeans made into MM4's Workspaces folder
 (close MM4 first; a copy already there is moved to `gj-replaced`). **Add step**
@@ -100,12 +100,12 @@ reviewing them and keeping them in git:
 
 ```
 # Green Jeans recipe 1
-description = "Transfer with 96ST tips"
+description = "Transfer with 96SV tips"
 
-7. Set Tip Type(96ST) @Lynx
+7. Set Tip Type(96SV) @Lynx
     tipTypeName = DDX-96-1250F
 14. Begin Loop @Logic
-  15. Aspirate(96ST) @Lynx
+  15. Aspirate(96SV) @Lynx
       height = 70
       motionProfileName = Mid Speed
   16. (off) Wait @Logic

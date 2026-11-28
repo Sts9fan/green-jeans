@@ -322,6 +322,30 @@ enum LynxCommand {
     AddTool(crate::lynx_edit::AddToolArgs),
     /// Bring labware or tip definitions into a gj workspace copy.
     AddLabware(crate::lynx_edit::AddLabwareArgs),
+    /// Change settings of one component (`--set Tag=Value`, repeatable).
+    /// A gj copy is changed in place; anything else needs --out.
+    Set {
+        workspace: PathBuf,
+        /// The component (tool, axis, …) by name.
+        #[arg(long)]
+        component: String,
+        #[arg(long = "set", required = true)]
+        set: Vec<String>,
+        #[arg(long, default_value = "Lynx")]
+        device: String,
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// Remove one component. A gj copy is changed in place; anything else needs --out.
+    Remove {
+        workspace: PathBuf,
+        #[arg(long)]
+        component: String,
+        #[arg(long, default_value = "Lynx")]
+        device: String,
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
     /// Show what a workspace's Lynx configuration defines.
     Show {
         workspace: PathBuf,
@@ -339,6 +363,48 @@ pub fn lynx(args: &LynxArgs) -> CliResult<ExitCode> {
     match &args.command {
         LynxCommand::AddTool(a) => crate::lynx_edit::add_tool(a),
         LynxCommand::AddLabware(a) => crate::lynx_edit::add_labware(a),
+        LynxCommand::Set {
+            workspace,
+            component,
+            set,
+            device,
+            out,
+        } => {
+            let changes: Vec<(String, String)> = set
+                .iter()
+                .map(|s| {
+                    s.split_once('=')
+                        .map(|(a, b)| (a.trim().to_owned(), b.to_owned()))
+                        .ok_or_else(|| format!("--set {s:?}: give Tag=Value"))
+                })
+                .collect::<Result<_, _>>()?;
+            let lines = mm4_format::edit::change_component(
+                workspace,
+                device,
+                component,
+                &changes,
+                out.as_deref(),
+            )
+            .map_err(|e| e.to_string())?;
+            for l in lines {
+                println!("{l}");
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        LynxCommand::Remove {
+            workspace,
+            component,
+            device,
+            out,
+        } => {
+            let lines =
+                mm4_format::edit::remove_component(workspace, device, component, out.as_deref())
+                    .map_err(|e| e.to_string())?;
+            for l in lines {
+                println!("{l}");
+            }
+            Ok(ExitCode::SUCCESS)
+        }
         LynxCommand::Check { workspace, device } => {
             let ws = Workspace::read(workspace)?;
             let findings = compat::check_device_config(&ws, device);

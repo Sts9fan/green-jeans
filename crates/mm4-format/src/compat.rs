@@ -338,7 +338,7 @@ fn tool_type<'a>(inst: &'a Instrument, device: &str, tool: &str) -> Option<&'a s
 
 fn check_parameters(cx: &mut Ctx<'_>, i: usize, step: &Step, device: &str) {
     // VVP pressure names only mean something on a VVP pipettor; other heads
-    // (such as 96ST) give flow rates like "Normal - 100ul/s" in the same field.
+    // (such as 96SV) give flow rates like "Normal - 100ul/s" in the same field.
     let vvp = step
         .device_label()
         .and_then(|t| tool_type(cx.inst, device, t))
@@ -430,6 +430,27 @@ fn check_parameters(cx: &mut Ctx<'_>, i: usize, step: &Step, device: &str) {
                 ),
                 cx.layout_labels.clone(),
             );
+        }
+    }
+
+    // The order axes home in names axes (and heads' plunger axes).
+    if let Some(order) = text_param(step, "homeOrder").filter(|o| !is_dynamic(o)) {
+        let known = cx.inst.names(device, &["Axis"]);
+        let tools = cx.inst.names(device, &TOOL_KINDS);
+        for name in order.split(',').map(str::trim).filter(|n| !n.is_empty()) {
+            if !known.contains(&name) && !tools.contains(&name) {
+                cx.push(
+                    Level::Warning,
+                    Some(i),
+                    "axis",
+                    name,
+                    format!(
+                        "{}: homeOrder names {name:?}, which isn't an axis in {device}.config; homing may fail",
+                        step.command_name
+                    ),
+                    known.iter().map(|k| (*k).to_owned()).collect(),
+                );
+            }
         }
     }
 
@@ -1223,4 +1244,64 @@ pub fn choices_for(
         }
     }
     Some(out)
+}
+
+/// One piece of labware the method's layout puts on a worktable.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Placement {
+    pub device: String,
+    /// Worktable, e.g. `Left`.
+    pub table: String,
+    pub location: String,
+    /// The label steps use for it, e.g. "SamplePlate".
+    pub label: String,
+    pub labware: String,
+    pub category: String,
+    /// Position in the stack at that location, from the bottom (0).
+    pub level: usize,
+    /// The workspace (or ProgramData) defines this labware, by id.
+    pub known: bool,
+}
+
+/// Everything the method's worktable layout places, location by location.
+pub fn placements(method: &Method, inst: &Instrument) -> Vec<Placement> {
+    let mut out = Vec::new();
+    for map in &method.worktable_resource_maps {
+        let props = map.properties();
+        let device = simple_text(props, "DeviceName")
+            .unwrap_or_default()
+            .to_owned();
+        let table = simple_text(props, "WorktableName")
+            .unwrap_or_default()
+            .to_owned();
+        let Some(stacks) = map.get("ResourceStacks") else {
+            continue;
+        };
+        for stack in stacks.items() {
+            let location = simple_text(stack.properties(), "LocationName")
+                .unwrap_or_default()
+                .to_owned();
+            let elems = stack
+                .get("LabwareStackElems")
+                .map(Node::items)
+                .unwrap_or_default();
+            for (level, e) in elems.iter().enumerate() {
+                let ep = e.properties();
+                let id = simple_text(ep, "LabwareId").unwrap_or_default();
+                out.push(Placement {
+                    device: device.clone(),
+                    table: table.clone(),
+                    location: location.clone(),
+                    label: simple_text(ep, "Name").unwrap_or_default().to_owned(),
+                    labware: simple_text(ep, "LabwareName")
+                        .unwrap_or_default()
+                        .to_owned(),
+                    category: simple_text(ep, "Category").unwrap_or_default().to_owned(),
+                    level,
+                    known: inst.labware.iter().any(|l| l.id.eq_ignore_ascii_case(id)),
+                });
+            }
+        }
+    }
+    out
 }

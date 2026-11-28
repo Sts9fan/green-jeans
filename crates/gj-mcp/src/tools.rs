@@ -841,7 +841,7 @@ mod recipe_tests {
     #[test]
     fn recipe_tools_round_trip() -> Result<(), String> {
         let ws = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../../test-workspaces/LO491 gj 96ST on");
+            .join("../../../test-workspaces/LO491 gj 96SV");
         if !ws.is_dir() {
             return Ok(());
         }
