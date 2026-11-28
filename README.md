@@ -25,8 +25,13 @@ checked against MM4 itself with small test methods.
 cargo run --release -p gj-app -- [WORKSPACE] [--program-data DIR] [--method PATH] [--step N]
 ```
 
-Open a workspace (and optionally MM4's ProgramData folder) to see every method
-marked ✓ or ✗ for whether MM4 will open it here. Pick a method to see its
+**Open workspace…** takes a workspace folder, or a folder of them (pick one
+from the list); **Recent** reopens one. MM4's ProgramData lists (tip boxes, tip
+types) are found from the workspace: an installed MM4's ProgramData, or a
+folder nearby named for the instrument (`LO491` for "LO491 gj 96ST on") holding
+`*.TipboxType.config` and the like. `⋯` picks one by hand. `gj` and the MCP
+server find it the same way when `--program-data` isn't given. Every method
+is marked ✓ or ✗ for whether MM4 will open it here. Pick a method to see its
 steps, indented by block, with problems marked in red; pick a step to see what's
 wrong with it and edit its parameters. Problems gj knows how to fix have a
 button or a list right beside them: use the workspace's device of the same
@@ -39,6 +44,12 @@ copy of the workspace with them and reopens the method there. **Deploy to
 MM4…** copies a workspace Green Jeans made into MM4's Workspaces folder
 (close MM4 first; a copy already there is moved to `gj-replaced`). **Add step**
 inserts any command the workspace's devices use, shaped from real methods.
+Steps can be moved (⌥↑/⌥↓), duplicated (⌘D), copied, cut and pasted (⌘C/⌘X/⌘V),
+enabled or disabled and deleted (⌫), with Undo/Redo (⌘Z/⇧⌘Z); ↑/↓ move the
+selection. In the step editor, true/false parameters are checkboxes and
+parameters naming a motion profile, VVP pressure, gripper speed, tip type,
+location or layout plate have a ▾ list of what this workspace has (the text
+stays editable, for variables).
 Check, Simulate and Save as… (saving
 keeps a `.met.bak` of anything it replaces). `--screenshot OUT.bmp` saves an
 image of the window and closes.

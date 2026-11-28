@@ -1181,3 +1181,46 @@ pub fn apply_fix(
     }
     Ok(apply(method, inst, &fixes))
 }
+
+/// The values a step parameter can take here, for offering a list in an
+/// editor: names from the workspace's and ProgramData's lists (motion
+/// profiles, VVP pressures, gripper speeds, tip types), worktable
+/// locations, or the labels in the method's layout. `None` when the
+/// parameter is free text (or a number, or a variable).
+pub fn choices_for(
+    method: &Method,
+    step: &Step,
+    key: &str,
+    ws: &Workspace,
+    inst: &Instrument,
+) -> Option<Vec<String>> {
+    if let Some((_, _, list)) = LIST_PARAMETERS.iter().find(|(k, _, _)| *k == key) {
+        let mut out: Vec<String> = vec!["Default".into()];
+        out.extend(inst.list(list).unwrap_or(&[]).iter().cloned());
+        return Some(out);
+    }
+    // Pipetting steps name their plate by its layout label.
+    if key == "plate" {
+        return Some(layout_labels(method));
+    }
+    let (_, flag) = LOCATION_PARAMETERS.iter().find(|(k, _)| *k == key)?;
+    let by_location = match flag {
+        None => true,
+        Some(f) => step.parameter(f).and_then(Value::as_bool) == Some(true),
+    };
+    if !by_location {
+        return Some(layout_labels(method));
+    }
+    let device = ws.device(&step.device_id).map(|d| d.name.clone())?;
+    let mut out: Vec<String> = Vec::new();
+    for w in &ws.worktables {
+        if w.name.split_once('.').is_some_and(|(d, _)| d == device) {
+            for l in &w.locations {
+                if !out.contains(&l.name) {
+                    out.push(l.name.clone());
+                }
+            }
+        }
+    }
+    Some(out)
+}

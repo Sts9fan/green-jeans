@@ -37,6 +37,70 @@ pub struct GreenJeans {
     ctx: Option<egui::Context>,
     tool_fix: Option<ToolFix>,
     deploy: Option<DeployForm>,
+    /// Steps copied or cut, for Paste.
+    clip: Vec<mm4_format::Step>,
+    /// ProgramData was found from the workspace (not chosen by hand).
+    program_data_auto: bool,
+    /// Workspaces opened before, newest first.
+    recent: Vec<PathBuf>,
+    /// A folder holding several workspaces: choose one.
+    choose_workspace: Vec<PathBuf>,
+}
+
+/// Where the recent-workspaces list is kept.
+fn recent_file() -> Option<PathBuf> {
+    let home = std::env::var_os("HOME")?;
+    Some(PathBuf::from(home).join("Library/Application Support/green-jeans/recent.txt"))
+}
+
+fn load_recent() -> Vec<PathBuf> {
+    recent_file()
+        .and_then(|f| std::fs::read_to_string(f).ok())
+        .map(|t| {
+            t.lines()
+                .map(PathBuf::from)
+                .filter(|p| p.join("Workspace.config").is_file())
+                .take(12)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn save_recent(list: &[PathBuf]) {
+    if let Some(f) = recent_file() {
+        if let Some(d) = f.parent() {
+            let _ = std::fs::create_dir_all(d);
+        }
+        let text: Vec<String> = list.iter().map(|p| p.display().to_string()).collect();
+        let _ = std::fs::write(f, text.join("\n"));
+    }
+}
+
+/// Folders holding a Workspace.config at or below `dir` (a few levels).
+fn workspaces_in(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+    if dir.join("Workspace.config").is_file() {
+        out.push(dir.to_path_buf());
+        return;
+    }
+    if depth >= 3 || out.len() > 200 {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut dirs: Vec<PathBuf> = entries
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .map(|e| e.path())
+        .filter(|p| {
+            !p.file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with('.'))
+        })
+        .collect();
+    dirs.sort();
+    for d in dirs {
+        workspaces_in(&d, depth + 1, out);
+    }
 }
 
 /// The "missing heads" window: every head the method needs that the
@@ -56,6 +120,23 @@ struct ToolRow {
     enable: bool,
     /// The source to bring it from (index into `sources`).
     pick: Option<usize>,
+}
+
+/// Things done to the selected step (and Undo/Redo).
+#[derive(Clone, Copy)]
+enum StepOp {
+    Up,
+    Down,
+    Duplicate,
+    Copy,
+    Cut,
+    Paste,
+    Delete,
+    Toggle,
+    Undo,
+    Redo,
+    /// Select the step this many places away.
+    Select(isize),
 }
 
 /// The "Deploy to MM4" window.
@@ -190,6 +271,10 @@ impl GreenJeans {
             ctx: None,
             tool_fix: None,
             deploy: None,
+            clip: Vec::new(),
+            program_data_auto: start.program_data.is_none(),
+            recent: load_recent(),
+            choose_workspace: Vec::new(),
         };
         app.chat.open = start.show_agent;
         if start.workspace.is_some() {
@@ -207,8 +292,29 @@ impl GreenJeans {
         app
     }
 
+    /// Open a folder: a workspace opens at once; a folder of workspaces
+    /// asks which one.
+    fn open_folder(&mut self, folder: PathBuf) {
+        let mut found = Vec::new();
+        workspaces_in(&folder, 0, &mut found);
+        match found.len() {
+            0 => self.status = format!("No MM4 workspace in {}.", folder.display()),
+            1 => {
+                self.workspace_text = found[0].display().to_string();
+                self.open_workspace();
+            }
+            _ => self.choose_workspace = found,
+        }
+    }
+
     fn open_workspace(&mut self) {
         let folder = PathBuf::from(self.workspace_text.trim());
+        if self.program_data_auto {
+            self.program_data_text = mm4_format::instrument::find_program_data(&folder)
+                .first()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default();
+        }
         let pd = self.program_data_text.trim();
         let pd = (!pd.is_empty()).then(|| PathBuf::from(pd));
         match Loaded::open(&folder, pd.as_deref()) {
@@ -225,6 +331,12 @@ impl GreenJeans {
                     self.status
                         .push_str(&format!(" Couldn't read: {}", l.problems.join("; ")));
                 }
+                let canon = folder.canonicalize().unwrap_or(folder.clone());
+                self.recent
+                    .retain(|p| p.canonicalize().ok().as_ref() != Some(&canon));
+                self.recent.insert(0, canon);
+                self.recent.truncate(12);
+                save_recent(&self.recent);
                 self.loaded = Some(l);
                 self.draft = None;
                 self.selected = None;
@@ -240,12 +352,7 @@ impl GreenJeans {
             Ok(m) => {
                 let findings = l.check(&m);
                 self.status = format!("Opened {}", rel.display());
-                self.draft = Some(Draft {
-                    method: m,
-                    rel,
-                    dirty: false,
-                    findings,
-                });
+                self.draft = Some(Draft::new(m, rel, false, findings));
                 self.selected = None;
                 self.edit = None;
             }
@@ -266,12 +373,7 @@ impl GreenJeans {
                     .as_ref()
                     .filter(|d| d.rel == rel)
                     .and(self.selected);
-                self.draft = Some(Draft {
-                    method: m,
-                    rel,
-                    dirty: true,
-                    findings,
-                });
+                self.draft = Some(Draft::new(m, rel, true, findings));
                 match keep {
                     Some(i) => self.select_step(i),
                     None => {
@@ -617,42 +719,260 @@ impl GreenJeans {
             .as_ref()
             .and_then(|d| d.method.steps.get(i))
             .map(|s| StepEdit::of(i, s));
+        if let (Some(e), Some(l), Some(d)) = (&mut self.edit, &self.loaded, &self.draft) {
+            if let Some(s) = d.method.steps.get(i) {
+                e.choices = e
+                    .fields
+                    .iter()
+                    .map(|(k, _, _)| compat::choices_for(&d.method, s, k, &l.ws, &l.inst))
+                    .collect();
+            }
+        }
+    }
+
+    /// Move, copy, delete, … the selected step; Undo and Redo.
+    fn step_op(&mut self, op: StepOp) {
+        let Some(d) = &mut self.draft else { return };
+        let n = d.method.steps.len();
+        let sel = self.selected.filter(|&i| i < n);
+        let mut new_sel = sel;
+        let msg = match (op, sel) {
+            (StepOp::Undo, _) => {
+                if !d.undo() {
+                    return;
+                }
+                new_sel = sel.filter(|&i| i < d.method.steps.len());
+                "Undone.".to_owned()
+            }
+            (StepOp::Redo, _) => {
+                if !d.redo() {
+                    return;
+                }
+                new_sel = sel.filter(|&i| i < d.method.steps.len());
+                "Redone.".to_owned()
+            }
+            (StepOp::Paste, _) if !self.clip.is_empty() => {
+                let at = sel.map_or(n, |i| i + 1);
+                for (k, s) in self.clip.iter().enumerate() {
+                    d.method.steps.insert(at + k, s.clone());
+                }
+                d.changed();
+                new_sel = Some(at);
+                format!("Pasted {} at step {at}.", self.clip[0].command_name)
+            }
+            (_, None) => return,
+            (StepOp::Up, Some(i)) if i > 0 => {
+                d.method.steps.swap(i, i - 1);
+                d.changed();
+                new_sel = Some(i - 1);
+                format!("Moved step {i} up.")
+            }
+            (StepOp::Down, Some(i)) if i + 1 < n => {
+                d.method.steps.swap(i, i + 1);
+                d.changed();
+                new_sel = Some(i + 1);
+                format!("Moved step {i} down.")
+            }
+            (StepOp::Duplicate, Some(i)) => {
+                let s = d.method.steps[i].clone();
+                d.method.steps.insert(i + 1, s);
+                d.changed();
+                new_sel = Some(i + 1);
+                format!("Duplicated step {i}.")
+            }
+            (StepOp::Copy, Some(i)) => {
+                self.clip = vec![d.method.steps[i].clone()];
+                format!("Copied step {i} {}.", d.method.steps[i].command_name)
+            }
+            (StepOp::Cut, Some(i)) => {
+                let s = d.method.steps.remove(i);
+                d.changed();
+                let msg = format!("Cut step {i} {}.", s.command_name);
+                self.clip = vec![s];
+                new_sel = (n > 1).then(|| i.min(n - 2));
+                msg
+            }
+            (StepOp::Delete, Some(i)) => {
+                let s = d.method.steps.remove(i);
+                d.changed();
+                new_sel = (n > 1).then(|| i.min(n - 2));
+                format!("Deleted step {i} {}; Undo brings it back.", s.command_name)
+            }
+            (StepOp::Toggle, Some(i)) => {
+                let s = &mut d.method.steps[i];
+                s.enabled = !s.enabled;
+                let msg = format!(
+                    "Step {i} {}.",
+                    if s.enabled { "enabled" } else { "disabled" }
+                );
+                d.changed();
+                msg
+            }
+            (StepOp::Select(delta), Some(i)) => {
+                let j = (i as isize + delta).clamp(0, n as isize - 1) as usize;
+                if j != i {
+                    self.select_step(j);
+                }
+                return;
+            }
+            _ => return,
+        };
+        self.status = msg;
+        self.recheck();
+        match new_sel {
+            Some(i) => self.select_step(i),
+            None => {
+                self.selected = None;
+                self.edit = None;
+            }
+        }
+    }
+
+    /// Keyboard shortcuts for the step list, when no text field has focus.
+    fn step_keys(&mut self, ctx: &egui::Context) {
+        if self.draft.is_none() || ctx.memory(|m| m.focused().is_some()) {
+            return;
+        }
+        use egui::{Key, KeyboardShortcut as K, Modifiers as M};
+        let ops = ctx.input_mut(|i| {
+            let mut ops = Vec::new();
+            if i.consume_shortcut(&K::new(M::COMMAND | M::SHIFT, Key::Z)) {
+                ops.push(StepOp::Redo);
+            }
+            if i.consume_shortcut(&K::new(M::COMMAND, Key::Z)) {
+                ops.push(StepOp::Undo);
+            }
+            if i.consume_shortcut(&K::new(M::COMMAND, Key::D)) {
+                ops.push(StepOp::Duplicate);
+            }
+            if i.consume_shortcut(&K::new(M::ALT, Key::ArrowUp)) {
+                ops.push(StepOp::Up);
+            }
+            if i.consume_shortcut(&K::new(M::ALT, Key::ArrowDown)) {
+                ops.push(StepOp::Down);
+            }
+            if i.consume_shortcut(&K::new(M::NONE, Key::ArrowUp)) {
+                ops.push(StepOp::Select(-1));
+            }
+            if i.consume_shortcut(&K::new(M::NONE, Key::ArrowDown)) {
+                ops.push(StepOp::Select(1));
+            }
+            if i.consume_shortcut(&K::new(M::NONE, Key::Delete))
+                || i.consume_shortcut(&K::new(M::NONE, Key::Backspace))
+            {
+                ops.push(StepOp::Delete);
+            }
+            for e in &i.events {
+                match e {
+                    egui::Event::Copy => ops.push(StepOp::Copy),
+                    egui::Event::Cut => ops.push(StepOp::Cut),
+                    egui::Event::Paste(_) => ops.push(StepOp::Paste),
+                    _ => {}
+                }
+            }
+            ops
+        });
+        for op in ops {
+            self.step_op(op);
+        }
     }
 
     fn top_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            ui.label("Workspace");
-            ui.add(egui::TextEdit::singleline(&mut self.workspace_text).desired_width(420.0));
-            if ui.button("Browse…").clicked() {
-                if let Some(p) = rfd::FileDialog::new()
-                    .set_title("MM4 workspace folder")
-                    .pick_folder()
-                {
-                    self.workspace_text = p.display().to_string();
+            if ui
+                .button("Open workspace…")
+                .on_hover_text("A workspace folder, or a folder of them (e.g. MM4's Workspaces)")
+                .clicked()
+            {
+                let mut dialog = rfd::FileDialog::new().set_title("MM4 workspace folder");
+                if Path::new(VM_WORKSPACES).is_dir() {
+                    dialog = dialog.set_directory(VM_WORKSPACES);
+                }
+                if let Some(p) = dialog.pick_folder() {
+                    self.open_folder(p);
+                }
+            }
+            let mut pick = None;
+            ui.add_enabled_ui(!self.recent.is_empty(), |ui| {
+                ui.menu_button("Recent ▾", |ui| {
+                    for p in &self.recent {
+                        let name = p
+                            .file_name()
+                            .map(|n| n.to_string_lossy())
+                            .unwrap_or_default();
+                        if ui
+                            .button(name.as_ref())
+                            .on_hover_text(p.display().to_string())
+                            .clicked()
+                        {
+                            pick = Some(p.clone());
+                            ui.close();
+                        }
+                    }
+                });
+            });
+            if let Some(p) = pick {
+                self.workspace_text = p.display().to_string();
+                self.open_workspace();
+            }
+            if let Some(l) = &self.loaded {
+                ui.label(RichText::new(&l.ws.name).strong())
+                    .on_hover_text(l.ws.folder.display().to_string());
+                if ui.small_button("Reload").clicked() {
+                    self.open_workspace();
                 }
             }
             ui.separator();
-            ui.label("ProgramData");
-            ui.add(
-                egui::TextEdit::singleline(&mut self.program_data_text)
-                    .desired_width(260.0)
-                    .hint_text("optional"),
-            );
-            if ui
-                .button("Browse…")
-                .on_hover_text("MM4's ProgramData folder (DDX tip boxes…)")
-                .clicked()
-            {
-                if let Some(p) = rfd::FileDialog::new()
-                    .set_title("MM4 ProgramData folder")
-                    .pick_folder()
-                {
-                    self.program_data_text = p.display().to_string();
+            let pd = self.program_data_text.trim();
+            let shown = if pd.is_empty() {
+                "none found".to_owned()
+            } else {
+                Path::new(pd)
+                    .iter()
+                    .rev()
+                    .take(2)
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .rev()
+                    .map(|c| c.to_string_lossy().into_owned())
+                    .collect::<Vec<_>>()
+                    .join("/")
+            };
+            ui.label(RichText::new(format!(
+                "ProgramData: {shown}{}",
+                if self.program_data_auto {
+                    " (found)"
+                } else {
+                    ""
                 }
-            }
-            if ui.button("Open").clicked() {
-                self.open_workspace();
-            }
+            )))
+            .on_hover_text(if pd.is_empty() {
+                "No ProgramData lists (tip boxes, tip types) found near the workspace".to_owned()
+            } else {
+                pd.to_owned()
+            });
+            ui.menu_button("⋯", |ui| {
+                if ui.button("Choose ProgramData folder…").clicked() {
+                    ui.close();
+                    if let Some(p) = rfd::FileDialog::new()
+                        .set_title("MM4 ProgramData folder")
+                        .pick_folder()
+                    {
+                        self.program_data_text = p.display().to_string();
+                        self.program_data_auto = false;
+                        if self.loaded.is_some() {
+                            self.open_workspace();
+                        }
+                    }
+                }
+                if ui.button("Find it from the workspace").clicked() {
+                    ui.close();
+                    self.program_data_auto = true;
+                    if self.loaded.is_some() {
+                        self.open_workspace();
+                    }
+                }
+            });
             ui.separator();
             let label = if self.chat.agent.is_some() {
                 "Agent ●"
@@ -776,6 +1096,42 @@ impl GreenJeans {
             }
         }
         let mut add = None;
+        let mut op = None;
+        ui.horizontal_wrapped(|ui| {
+            let sel = self.selected.is_some();
+            let mut b = |ui: &mut egui::Ui, on: bool, label: &str, tip: &str, o: StepOp| {
+                if ui
+                    .add_enabled(on, egui::Button::new(label))
+                    .on_hover_text(tip)
+                    .clicked()
+                {
+                    op = Some(o);
+                }
+            };
+            b(ui, sel, "↑", "Move up (⌥↑)", StepOp::Up);
+            b(ui, sel, "↓", "Move down (⌥↓)", StepOp::Down);
+            b(ui, sel, "Duplicate", "⌘D", StepOp::Duplicate);
+            b(ui, sel, "Copy", "⌘C", StepOp::Copy);
+            b(ui, sel, "Cut", "⌘X", StepOp::Cut);
+            b(
+                ui,
+                !self.clip.is_empty(),
+                "Paste",
+                "⌘V: after the selected step",
+                StepOp::Paste,
+            );
+            b(
+                ui,
+                sel,
+                "Enable/Disable",
+                "Turn the step on or off",
+                StepOp::Toggle,
+            );
+            b(ui, sel, "Delete", "⌫", StepOp::Delete);
+            ui.separator();
+            b(ui, d.can_undo(), "Undo", "⌘Z", StepOp::Undo);
+            b(ui, d.can_redo(), "Redo", "⇧⌘Z", StepOp::Redo);
+        });
         if let Some(l) = &self.loaded {
             add = add_step_row(
                 ui,
@@ -823,6 +1179,9 @@ impl GreenJeans {
         if let Some((device, command, at)) = add {
             self.add_step(&device, &command, at);
         }
+        if let Some(o) = op {
+            self.step_op(o);
+        }
     }
 
     /// Apply a finding's fix to the method on screen.
@@ -838,7 +1197,7 @@ impl GreenJeans {
             Ok((_, changes)) if changes.is_empty() => self.status = "Nothing to change.".into(),
             Ok((fixed, changes)) => {
                 d.method = fixed;
-                d.dirty = true;
+                d.changed();
                 self.status = format!("{} change(s): {}", changes.len(), changes.join("; "));
                 self.recheck();
                 if let Some(i) = self.selected {
@@ -1146,6 +1505,43 @@ impl GreenJeans {
         }
     }
 
+    fn choose_workspace_window(&mut self, ctx: &egui::Context) {
+        if self.choose_workspace.is_empty() {
+            return;
+        }
+        let mut open = true;
+        let mut pick = None;
+        egui::Window::new("Choose a workspace")
+            .open(&mut open)
+            .collapsible(false)
+            .show(ctx, |ui| {
+                egui::ScrollArea::vertical()
+                    .max_height(420.0)
+                    .show(ui, |ui| {
+                        for p in &self.choose_workspace {
+                            let name = p
+                                .file_name()
+                                .map(|n| n.to_string_lossy())
+                                .unwrap_or_default();
+                            if ui
+                                .button(name.as_ref())
+                                .on_hover_text(p.display().to_string())
+                                .clicked()
+                            {
+                                pick = Some(p.clone());
+                            }
+                        }
+                    });
+            });
+        if let Some(p) = pick {
+            self.choose_workspace.clear();
+            self.workspace_text = p.display().to_string();
+            self.open_workspace();
+        } else if !open {
+            self.choose_workspace.clear();
+        }
+    }
+
     fn deploy_window(&mut self, ctx: &egui::Context) {
         let Some(form) = &mut self.deploy else { return };
         let mut open = true;
@@ -1230,7 +1626,7 @@ impl GreenJeans {
             Ok(step) => {
                 let at = at.min(d.method.steps.len());
                 d.method.steps.insert(at, step);
-                d.dirty = true;
+                d.changed();
                 self.status =
                     format!("Added {command} at step {at}; set its parameters on the right.");
                 self.recheck();
@@ -1291,10 +1687,48 @@ impl GreenJeans {
                         .num_columns(3)
                         .striped(true)
                         .show(ui, |ui| {
-                            for (key, ty, text) in &mut edit.fields {
+                            let StepEdit {
+                                fields, choices, ..
+                            } = edit;
+                            for (fi, (key, ty, text)) in fields.iter_mut().enumerate() {
                                 ui.label(key.as_str());
                                 ui.label(RichText::new(ty.as_str()).small().weak());
-                                ui.add(egui::TextEdit::singleline(text).desired_width(220.0));
+                                let list = choices.get(fi).and_then(Option::as_ref);
+                                if ty == "Boolean" {
+                                    let mut on = text.eq_ignore_ascii_case("true");
+                                    if ui.checkbox(&mut on, "").changed() {
+                                        *text = if on { "True" } else { "False" }.into();
+                                    }
+                                } else if let Some(list) = list {
+                                    ui.horizontal(|ui| {
+                                        ui.add(
+                                            egui::TextEdit::singleline(text).desired_width(180.0),
+                                        );
+                                        ui.menu_button("▾", |ui| {
+                                            if list.is_empty() {
+                                                ui.label("Nothing to choose from here");
+                                            }
+                                            egui::ScrollArea::vertical().max_height(320.0).show(
+                                                ui,
+                                                |ui| {
+                                                    for c in list {
+                                                        if ui
+                                                            .selectable_label(c == text, c.as_str())
+                                                            .clicked()
+                                                        {
+                                                            text.clone_from(c);
+                                                            ui.close();
+                                                        }
+                                                    }
+                                                },
+                                            );
+                                        })
+                                        .response
+                                        .on_hover_text("Choose from this workspace");
+                                    });
+                                } else {
+                                    ui.add(egui::TextEdit::singleline(text).desired_width(220.0));
+                                }
                                 ui.end_row();
                             }
                         });
@@ -1320,7 +1754,7 @@ impl GreenJeans {
             if let Some(d) = &mut self.draft {
                 if let Some(s) = d.method.steps.get_mut(i) {
                     s.enabled = enabled;
-                    d.dirty = true;
+                    d.changed();
                 }
             }
             self.recheck();
@@ -1333,7 +1767,7 @@ impl GreenJeans {
             match result {
                 Some(Ok(true)) => {
                     if let Some(d) = &mut self.draft {
-                        d.dirty = true;
+                        d.changed();
                     }
                     self.recheck();
                     self.select_step(i);
@@ -1352,7 +1786,7 @@ impl GreenJeans {
             if let Some(d) = &mut self.draft {
                 if i < d.method.steps.len() {
                     let gone = d.method.steps.remove(i);
-                    d.dirty = true;
+                    d.changed();
                     self.status = format!(
                         "Removed step {i} ({}); later steps moved up one.",
                         gone.command_name
@@ -1729,7 +2163,9 @@ impl eframe::App for GreenJeans {
             self.step_list(ui);
         });
         let ctx = ui.ctx().clone();
+        self.step_keys(&ctx);
         self.tool_fix_window(&ctx);
+        self.choose_workspace_window(&ctx);
         self.deploy_window(&ctx);
     }
 }

@@ -77,6 +77,19 @@ impl Instrument {
         Instrument::read_with(ws, &[])
     }
 
+    /// `read_with`, finding ProgramData from the workspace
+    /// (`find_program_data`) when none is given.
+    pub fn read_auto(
+        ws: &Workspace,
+        program_data: &[std::path::PathBuf],
+    ) -> (Instrument, Vec<String>) {
+        if program_data.is_empty() {
+            Instrument::read_with(ws, &find_program_data(&ws.folder))
+        } else {
+            Instrument::read_with(ws, program_data)
+        }
+    }
+
     /// Read what the workspace defines, plus the shared lists in
     /// `program_data` folders (MM4's ProgramData holds e.g.
     /// `DDX.TipboxType.config` and `DDX.TipType.config`). Lists of the same
@@ -304,4 +317,134 @@ pub fn diff_components(first: &[Component], second: &[Component]) -> Vec<ConfigD
 /// Read one device config file (e.g. `Configuration/Lynx.config`).
 pub fn read_device_config(path: &Path) -> Result<Vec<Component>, String> {
     read_components(path)
+}
+
+/// Is this a folder of MM4 lists (tip boxes, tip types, labware)?
+fn holds_lists(dir: &Path) -> bool {
+    std::fs::read_dir(dir).is_ok_and(|r| {
+        r.flatten().any(|e| {
+            let n = e.file_name().to_string_lossy().into_owned();
+            n.ends_with(".config")
+                && [".TipboxType.", ".TipType.", ".Labware."]
+                    .iter()
+                    .any(|k| n.contains(k))
+                && !n.starts_with("._")
+        })
+    })
+}
+
+/// MM4's ProgramData for a workspace, found without asking:
+///
+/// - on an installed MM4 (the workspace under `<drive>/MethodManager4/Workspaces`),
+///   `<drive>/ProgramData/MethodManager4` and its neighbours that hold lists;
+/// - otherwise a folder near the workspace named for its instrument (the
+///   first word of the workspace's folder name, e.g. `LO491` for
+///   "LO491 gj 96ST on") that holds `*.TipboxType.config` and the like,
+///   e.g. one copied from the instrument's PC.
+///
+/// The nearest match wins. Returns nothing when there is none.
+pub fn find_program_data(workspace: &Path) -> Vec<std::path::PathBuf> {
+    let mut found = Vec::new();
+    // Installed MM4: the drive root is the folder that has ProgramData.
+    for a in workspace.ancestors().skip(1) {
+        let pd = a.join("ProgramData");
+        if pd.is_dir() && a.join("MethodManager4").is_dir() {
+            for name in [
+                "MethodManager4",
+                "MethodManager4 Program Data",
+                "Dynamic Devices",
+            ] {
+                let d = pd.join(name);
+                if d.is_dir() && holds_lists(&d) {
+                    found.push(d);
+                }
+            }
+            // An installed MM4's lists are the right ones even if empty:
+            // don't go looking at other instruments' folders.
+            return found;
+        }
+    }
+    let Some(folder) = workspace
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+    else {
+        return found;
+    };
+    let instrument = folder
+        .split_whitespace()
+        .next()
+        .unwrap_or(&folder)
+        .to_owned();
+    let mut budget = 3000usize; // directories to look at, at most
+    for a in workspace.ancestors().skip(1).take(4) {
+        let mut hits = Vec::new();
+        scan_for_lists(a, &instrument, 0, &mut budget, &mut hits);
+        if !hits.is_empty() {
+            hits.sort_by_key(|p| p.components().count());
+            found.push(hits.swap_remove(0));
+            return found;
+        }
+    }
+    found
+}
+
+fn scan_for_lists(
+    dir: &Path,
+    instrument: &str,
+    depth: usize,
+    budget: &mut usize,
+    hits: &mut Vec<std::path::PathBuf>,
+) {
+    if depth > 3 || *budget == 0 {
+        return;
+    }
+    *budget -= 1;
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut dirs: Vec<std::path::PathBuf> = entries
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .map(|e| e.path())
+        .collect();
+    dirs.sort();
+    for d in dirs {
+        let name = d
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        // Skip hidden folders, build output and workspaces themselves.
+        if name.starts_with('.')
+            || d.join("CACHEDIR.TAG").exists()
+            || d.join("Workspace.config").exists()
+        {
+            continue;
+        }
+        if name.eq_ignore_ascii_case(instrument) && holds_lists(&d) {
+            hits.push(d);
+            continue;
+        }
+        scan_for_lists(&d, instrument, depth + 1, budget, hits);
+    }
+}
+
+#[cfg(test)]
+mod find_program_data_tests {
+    use super::*;
+
+    #[test]
+    fn finds_the_instruments_lists_near_a_workspace() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let ws = root.join("test-workspaces/LO491 gj 96ST on");
+        if !ws.is_dir() {
+            return;
+        }
+        let pd = find_program_data(&ws);
+        assert_eq!(pd.len(), 1, "{pd:?}");
+        assert!(pd[0].ends_with("LO491"), "{pd:?}");
+        assert!(pd[0].join("DDX.TipboxType.config").is_file());
+        let ws = root.join("test-workspaces/LO111 gj gripper");
+        let pd = find_program_data(&ws);
+        assert!(pd.first().is_some_and(|p| p.ends_with("LO111")), "{pd:?}");
+    }
 }

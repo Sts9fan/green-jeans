@@ -73,7 +73,7 @@ pub fn list() -> Json {
     json!([
         { "name": "open_workspace", "description": "Open an MM4 workspace folder and learn its commands from its methods (and those of learn_from workspaces). Returns its devices, tools, worktable and lists.",
           "inputSchema": schema(json!({ "path": s("Workspace folder (has Workspace.config)."),
-            "program_data": { "type": "array", "items": { "type": "string" }, "description": "MM4 ProgramData folders with shared lists (DDX.TipboxType.config…)." },
+            "program_data": { "type": "array", "items": { "type": "string" }, "description": "MM4 ProgramData folders with shared lists (DDX.TipboxType.config…). Found from the workspace when left out." },
             "learn_from": { "type": "array", "items": { "type": "string" }, "description": "More workspace folders (or folders of workspaces) to learn command shapes from." } }), &["path"]) },
         { "name": "list_methods", "description": "The workspace's methods with their step counts.", "inputSchema": schema(json!({}), &[]) },
         { "name": "read_method", "description": "A method's steps: position (from 0), device, command, enabled, parameters (per-well ones summarised). Give a saved method's path or an open draft's name.",
@@ -288,7 +288,7 @@ impl Session {
     fn open_workspace(&mut self, args: &Json) -> ToolResult {
         let path = PathBuf::from(arg_str(args, "path")?);
         let ws = Workspace::read(&path).map_err(|e| e.to_string())?;
-        let (inst, problems) = Instrument::read_with(&ws, &paths(args, "program_data"));
+        let (inst, problems) = Instrument::read_auto(&ws, &paths(args, "program_data"));
         let mut learned = vec![Workspace::read(&path).map_err(|e| e.to_string())?];
         for dir in paths(args, "learn_from") {
             let mut found = Vec::new();

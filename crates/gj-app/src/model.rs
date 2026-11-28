@@ -172,9 +172,67 @@ pub struct Draft {
     pub rel: PathBuf,
     pub dirty: bool,
     pub findings: Vec<Finding>,
+    /// The method as of the last recorded change.
+    base: Method,
+    undo: Vec<Method>,
+    redo: Vec<Method>,
 }
 
+/// How many changes Undo goes back.
+const UNDO_DEPTH: usize = 200;
+
 impl Draft {
+    pub fn new(method: Method, rel: PathBuf, dirty: bool, findings: Vec<Finding>) -> Draft {
+        Draft {
+            base: method.clone(),
+            method,
+            rel,
+            dirty,
+            findings,
+            undo: Vec::new(),
+            redo: Vec::new(),
+        }
+    }
+
+    /// Record the change just made to `method`, for Undo.
+    pub fn changed(&mut self) {
+        let before = std::mem::replace(&mut self.base, self.method.clone());
+        self.undo.push(before);
+        if self.undo.len() > UNDO_DEPTH {
+            self.undo.remove(0);
+        }
+        self.redo.clear();
+        self.dirty = true;
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
+    pub fn undo(&mut self) -> bool {
+        let Some(m) = self.undo.pop() else {
+            return false;
+        };
+        self.redo.push(std::mem::replace(&mut self.method, m));
+        self.base = self.method.clone();
+        self.dirty = true;
+        true
+    }
+
+    pub fn redo(&mut self) -> bool {
+        let Some(m) = self.redo.pop() else {
+            return false;
+        };
+        self.undo.push(std::mem::replace(&mut self.method, m));
+        self.base = self.method.clone();
+        self.dirty = true;
+        true
+    }
+
     /// Findings for one step (or the layout when `step` is None).
     pub fn findings_at(&self, step: Option<usize>) -> impl Iterator<Item = &Finding> {
         self.findings.iter().filter(move |f| f.step == step)
@@ -192,6 +250,8 @@ pub struct StepEdit {
     pub fields: Vec<(String, String, String)>,
     pub wells: usize,
     pub error: Option<String>,
+    /// Per field: the values it can take here, when there's a list.
+    pub choices: Vec<Option<Vec<String>>>,
 }
 
 pub fn is_well_key(key: &str) -> bool {
@@ -233,6 +293,7 @@ impl StepEdit {
             fields,
             wells,
             error: None,
+            choices: Vec::new(),
         }
     }
 
@@ -296,4 +357,42 @@ pub fn save(m: &Method, target: &Path) -> Result<(), String> {
             .map_err(|e| format!("backing up: {e}"))?;
     }
     std::fs::write(target, bytes).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn undo_and_redo_walk_the_changes() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../checks");
+        let Some(path) = std::fs::read_dir(&dir).ok().and_then(|r| {
+            r.flatten()
+                .map(|e| e.path())
+                .find(|p| p.extension().is_some_and(|x| x == "met"))
+        }) else {
+            return Ok(());
+        };
+        let m = Method::read(&path)?;
+        let n = m.steps.len();
+        assert!(n > 1);
+        let mut d = Draft::new(m, PathBuf::from("x.met"), false, Vec::new());
+        d.method.steps.remove(0);
+        d.changed();
+        d.method.steps.remove(0);
+        d.changed();
+        assert!(d.undo());
+        assert_eq!(d.method.steps.len(), n - 1);
+        assert!(d.undo());
+        assert_eq!(d.method.steps.len(), n);
+        assert!(!d.undo());
+        assert!(d.redo());
+        assert_eq!(d.method.steps.len(), n - 1);
+        d.method.steps.clear();
+        d.changed();
+        assert!(!d.can_redo());
+        assert!(d.undo());
+        assert_eq!(d.method.steps.len(), n - 1);
+        Ok(())
+    }
 }

@@ -69,7 +69,7 @@ pub fn run(args: &Args) -> CliResult<ExitCode> {
             .ok_or("the method isn't inside a workspace; pass --workspace")?,
     };
     let ws = Workspace::read(&folder)?;
-    let (inst, problems) = Instrument::read_with(&ws, &args.program_data);
+    let (inst, problems) = Instrument::read_auto(&ws, &args.program_data);
 
     let sources = if args.learn_from.is_empty() {
         vec![folder
@@ -357,7 +357,7 @@ pub fn lynx(args: &LynxArgs) -> CliResult<ExitCode> {
             program_data,
         } => {
             let ws = Workspace::read(workspace)?;
-            let (inst, problems) = Instrument::read_with(&ws, program_data);
+            let (inst, problems) = Instrument::read_auto(&ws, program_data);
             for p in problems {
                 println!("could not read {p}");
             }
@@ -446,7 +446,7 @@ pub fn all(args: &AllArgs) -> CliResult<ExitCode> {
         Some(a) => Workspace::read(a)?,
         None => Workspace::read(&args.methods_from)?,
     };
-    let (inst, _) = Instrument::read_with(&target, &args.program_data);
+    let (inst, _) = Instrument::read_auto(&target, &args.program_data);
     let mut learned = Vec::new();
     for f in &args.learn_from {
         let mut folders = Vec::new();
