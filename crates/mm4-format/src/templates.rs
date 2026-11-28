@@ -396,12 +396,29 @@ impl Templates {
                 }
             }
         }
-        for q in &s.parameters {
+        for q in &mut s.parameters {
             let carried = step
                 .parameters
                 .iter()
                 .any(|p| p.key == format!("{}String", q.key));
-            if q.key != "VID" && !carried && !step.parameters.iter().any(|p| p.key == q.key) {
+            if q.key == "VID" || carried || step.parameters.iter().any(|p| p.key == q.key) {
+                continue;
+            }
+            // A variable setting the step didn't have stays off: its "usual"
+            // value would make the step follow a variable it never used.
+            if q.key.ends_with("Variable") {
+                if q.value
+                    .as_ref()
+                    .and_then(Value::as_text)
+                    .is_some_and(|v| !v.is_empty())
+                {
+                    q.value = Some(Value::Text(String::new()));
+                }
+                notes.push(format!(
+                    "{} is new on {tool}; left empty (no variable)",
+                    q.key
+                ));
+            } else {
                 notes.push(format!("{} is new on {tool}; at its usual value", q.key));
             }
         }
@@ -443,4 +460,47 @@ pub fn use_tool(
     }
     notes.insert(0, format!("{changed} step(s) moved from {from} to {to}"));
     (m, notes)
+}
+
+#[cfg(test)]
+mod retarget_tests {
+    use super::*;
+
+    /// IMCStips step 13 (96ST) has columnOffsetVariable but no
+    /// heightVariable; on 96SV it keeps the first and doesn't gain the second.
+    #[test]
+    fn a_variable_the_step_lacked_stays_empty() -> Result<(), String> {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let (Ok(lo491), Ok(lo111)) = (
+            Workspace::read(&root.join("target/MethodManager4/Workspaces/LO491")),
+            Workspace::read(&root.join("target/LO111 MagTool")),
+        ) else {
+            return Ok(());
+        };
+        let t = Templates::learn([&lo491, &lo111]);
+        let m = lo491
+            .methods
+            .iter()
+            .find(|m| m.path.to_string_lossy() == "IMCStips_1mL.met")
+            .and_then(|m| m.method.as_ref().ok())
+            .ok_or("no IMCStips")?;
+        let step = &m.steps[13];
+        assert_eq!(step.command_name, "Aspirate(96ST)");
+        assert!(step.parameter("heightVariable").is_none());
+        let dev = lo491.device(&step.device_id).ok_or("no device")?;
+        let (new, _) = t.retarget(&dev.class_name, step, "96SV")?;
+        assert_eq!(new.command_name, "Aspirate(96SV)");
+        let text = |k: &str| new.parameter(k).and_then(Value::as_text).map(str::to_owned);
+        assert_eq!(text("columnOffsetVariable").as_deref(), Some("Col_Equil"));
+        assert!(
+            text("heightVariable").is_none_or(|v| v.is_empty()),
+            "{:?}",
+            text("heightVariable")
+        );
+        assert_eq!(
+            new.parameter("height").map(Value::raw).as_deref(),
+            Some("70")
+        );
+        Ok(())
+    }
 }

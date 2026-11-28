@@ -205,6 +205,14 @@ pub fn use_tool(a: &UseToolArgs) -> CliResult<ExitCode> {
     let m = Method::read(&a.method)?;
     let (mut new, notes) =
         mm4_format::templates::use_tool(&m, &ws, &templates, &a.device, &a.from, &a.to);
+    if notes.first().is_some_and(|n| n.starts_with("0 step(s) moved")) {
+        return Err(format!(
+            "no steps could be moved to {}: none of the methods learned from has {} steps \
+             (add a workspace that uses {} with --learn-from); nothing written",
+            a.to, a.to, a.to
+        )
+        .into());
+    }
     if a.remove_unconverted {
         let before = new.steps.len();
         let mut i = 0;
