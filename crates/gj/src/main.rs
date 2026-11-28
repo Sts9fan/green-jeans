@@ -129,6 +129,14 @@ fn print_method(m: &Method) {
             ""
         }
     );
+    println!(
+        "Remote start: {}",
+        if m.user_permission {
+            "allowed (User Permission Level set)"
+        } else {
+            "not allowed (User Permission Level not set)"
+        }
+    );
     let mut depth = 0usize;
     for (i, step) in m.steps.iter().enumerate() {
         let cmd = step.command();

@@ -1336,3 +1336,68 @@ fn looks_like_expression(v: &str) -> bool {
         && v.chars()
             .any(|c| "+*/%^()".contains(c) || c == ' ' && v.contains(|c: char| "-+*/".contains(c)))
 }
+
+/// Settings a step carries that no step of the same command in the methods
+/// learned from has. MM4's step windows don't show such settings (as with
+/// heightVariable kept on 96SV steps, 27 Nov 2026), so they're easy to miss;
+/// MM4 may ignore them or drop them when the method is saved.
+pub fn unusual_parameters(
+    method: &Method,
+    ws: &Workspace,
+    templates: &crate::templates::Templates,
+) -> Vec<Finding> {
+    let mut out = Vec::new();
+    for (i, step) in method.steps.iter().enumerate() {
+        let Some(dev) = ws.device(&step.device_id) else {
+            continue;
+        };
+        let Some(t) = templates.get(&dev.class_name, &step.command_name) else {
+            continue;
+        };
+        let mut odd = Vec::new();
+        for p in &step.parameters {
+            if p.key == "VID" {
+                continue;
+            }
+            // Per-well keys (A01.volume): judge by their pattern.
+            if let Some((well, rest)) = p.key.split_once('.') {
+                let b = well.as_bytes();
+                let is_well = b.len() == 3
+                    && b[0].is_ascii_uppercase()
+                    && b[1].is_ascii_digit()
+                    && b[2].is_ascii_digit();
+                if is_well {
+                    if !t.per_well.is_empty()
+                        && !t.per_well.iter().any(|w| w.ends_with(&format!(".{rest}")))
+                    {
+                        odd.push(p.key.clone());
+                    }
+                    continue;
+                }
+            }
+            if !t.params.iter().any(|q| q.key == p.key) {
+                odd.push(p.key.clone());
+            }
+        }
+        if !odd.is_empty() {
+            let n = odd.len();
+            out.push(Finding {
+                level: Level::Warning,
+                step: Some(i),
+                what: "setting",
+                name: odd.join(", "),
+                message: format!(
+                    "{}: {} that no {} step in the methods learned from has ({}); MM4's window won't show {} — check it does what you expect",
+                    step.command_name,
+                    if n == 1 { "has a setting" } else { "has settings" },
+                    step.command_name,
+                    odd.join(", "),
+                    if n == 1 { "it" } else { "them" }
+                ),
+                available: Vec::new(),
+                fix: None,
+            });
+        }
+    }
+    out
+}

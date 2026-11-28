@@ -35,6 +35,9 @@
 //!   details that differ from the usual (rare).
 //! - `base` names a method file (steps ignored) holding the worktable layout
 //!   and settings; without one, a new method's settings are used.
+//! - `user-permission = true` sets the method's "User Permission Level" flag
+//!   (MM4 needs it to start the method remotely); `sub-method-only = true`
+//!   marks a method that only runs inside another.
 //! - Lines starting with `#` are comments.
 
 use crate::method::{Method, Step};
@@ -79,6 +82,9 @@ pub struct Recipe {
     pub name: Option<String>,
     pub description: Option<String>,
     pub base: Option<String>,
+    /// MM4's "User Permission Level" flag (needed to start it remotely).
+    pub user_permission: Option<bool>,
+    pub sub_method_only: Option<bool>,
     pub steps: Vec<RecipeStep>,
 }
 
@@ -261,6 +267,12 @@ pub fn export(
     if !m.description.is_empty() {
         out.push_str(&format!("description = {}\n", write_value(&m.description)));
     }
+    if m.user_permission {
+        out.push_str("user-permission = true\n");
+    }
+    if m.sub_method_only {
+        out.push_str("sub-method-only = true\n");
+    }
     if let Some(b) = base {
         out.push_str(&format!("base = {}\n", write_value(b)));
     }
@@ -376,7 +388,11 @@ pub fn needs_base(m: &Method) -> Option<Method> {
     b.steps.clear();
     b.name.clear();
     b.description.clear();
-    (b != empty_method()).then_some(b)
+    // The recipe's own header carries these two.
+    let mut plain = b.clone();
+    plain.user_permission = false;
+    plain.sub_method_only = false;
+    (plain != empty_method()).then_some(b)
 }
 
 // ---------------------------------------------------------------- parse
@@ -387,6 +403,8 @@ pub fn parse(text: &str) -> Result<Recipe, String> {
         name: None,
         description: None,
         base: None,
+        user_permission: None,
+        sub_method_only: None,
         steps: Vec::new(),
     };
     for (n, raw) in text.lines().enumerate() {
@@ -409,7 +427,7 @@ pub fn parse(text: &str) -> Result<Recipe, String> {
                 .or_else(|| line.strip_suffix(" =").map(|k| (k.trim(), "")))
                 .ok_or_else(|| {
                     err(format!(
-                        "expected `name = …`, `description = …`, `base = …` or a step, not {line:?}"
+                        "expected `name = …`, `description = …`, `base = …`, `user-permission = …` or a step, not {line:?}"
                     ))
                 })?;
             let v = read_value(value).map_err(err)?.unwrap_or_default();
@@ -417,6 +435,18 @@ pub fn parse(text: &str) -> Result<Recipe, String> {
                 "name" => r.name = Some(v),
                 "description" => r.description = Some(v),
                 "base" => r.base = Some(v),
+                "user-permission" | "sub-method-only" => {
+                    let b = match v.to_ascii_lowercase().as_str() {
+                        "true" | "yes" => true,
+                        "false" | "no" => false,
+                        _ => return Err(err(format!("{key} is true or false, not {v:?}"))),
+                    };
+                    if key == "user-permission" {
+                        r.user_permission = Some(b);
+                    } else {
+                        r.sub_method_only = Some(b);
+                    }
+                }
                 _ => return Err(err(format!("unknown setting {key:?}"))),
             }
             continue;
@@ -545,6 +575,12 @@ pub fn assemble(
     let mut notes = Vec::new();
     if let Some(n) = &r.name {
         m.name.clone_from(n);
+    }
+    if let Some(u) = r.user_permission {
+        m.user_permission = u;
+    }
+    if let Some(u) = r.sub_method_only {
+        m.sub_method_only = u;
     }
     if let Some(d) = &r.description {
         m.description.clone_from(d);
@@ -715,6 +751,12 @@ mod tests {
         assert_eq!(s.estimate, Some(None));
         assert_eq!(r.steps[1].device, "{0123}");
         assert!(parse("name = T\nnonsense here\n").is_err());
+        let r = parse("user-permission = true\nsub-method-only = no\nWait @Logic\n")?;
+        assert_eq!(
+            (r.user_permission, r.sub_method_only),
+            (Some(true), Some(false))
+        );
+        assert!(parse("user-permission = maybe\n").is_err());
         Ok(())
     }
 }

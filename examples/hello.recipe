@@ -1,5 +1,6 @@
 # Green Jeans recipe 1
 description = "A first method written as a recipe"
+user-permission = true
 
 # Steps are `Command @Device`; the indented lines under a step set its
 # parameters. Anything not set keeps its usual value. Numbers like `3.` and

@@ -159,6 +159,9 @@ description = "Transfer with 96SV tips"
   command doesn't have needs its type: `key [String] = …`.
 - `"…"` quotes values with spaces at the ends, empty values, or ones starting
   with a quote; `null` is no value.
+- `user-permission = true` sets MM4's "User Permission Level" flag, which
+  MM4 needs to start the method remotely (also a checkbox in the app);
+  `sub-method-only = true` marks a method that only runs inside another.
 - `base = NAME.base.met` names a method file holding the worktable layout and
   settings (its steps are ignored); without it the method starts empty.
 

@@ -88,8 +88,10 @@ pub fn run(args: &Args) -> CliResult<ExitCode> {
         .filter_map(|f| Workspace::read(f).ok())
         .collect();
     let catalog = CommandCatalog::from_workspaces(&learned);
+    let templates = mm4_format::templates::Templates::learn(&learned);
 
-    let findings = compat::check(&method, &ws, &inst, &catalog);
+    let mut findings = compat::check(&method, &ws, &inst, &catalog);
+    findings.extend(compat::unusual_parameters(&method, &ws, &templates));
     if args.json {
         println!("{}", serde_json::to_string_pretty(&findings)?);
     } else {

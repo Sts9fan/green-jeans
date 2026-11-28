@@ -662,7 +662,8 @@ impl Session {
     fn check_method(&self, args: &Json) -> ToolResult {
         let o = self.open()?;
         let m = self.method(arg_str(args, "method")?)?;
-        let found = compat::check(&m, &o.ws, &o.inst, &o.catalog);
+        let mut found = compat::check(&m, &o.ws, &o.inst, &o.catalog);
+        found.extend(compat::unusual_parameters(&m, &o.ws, &o.templates));
         let errors = found.iter().filter(|f| f.level == Level::Error).count();
         let mut out = if errors == 0 {
             "MM4 should open this method in this workspace.\n".to_owned()

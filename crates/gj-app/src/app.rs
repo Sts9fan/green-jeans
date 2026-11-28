@@ -1326,6 +1326,17 @@ impl GreenJeans {
                 ui.label(RichText::new("• edited").color(AMBER));
             }
         });
+        let mut remote_ok = d.method.user_permission;
+        let toggled_remote = ui
+            .checkbox(
+                &mut remote_ok,
+                "Can be started remotely (User Permission Level)",
+            )
+            .on_hover_text(
+                "MM4 only starts a method from gj remote (or any remote client) when this is set. \
+                 Save as… and deploy to use it.",
+            )
+            .changed();
         if !d.method.description.is_empty() {
             ui.label(&d.method.description);
         }
@@ -1446,6 +1457,17 @@ impl GreenJeans {
         }
         if let Some(o) = op {
             self.step_op(o);
+        }
+        if toggled_remote {
+            if let Some(d) = &mut self.draft {
+                d.method.user_permission = remote_ok;
+                d.changed();
+                self.status = if remote_ok {
+                    "MM4 may now start this method remotely (once saved and deployed).".into()
+                } else {
+                    "MM4 won't start this method remotely.".into()
+                };
+            }
         }
     }
 

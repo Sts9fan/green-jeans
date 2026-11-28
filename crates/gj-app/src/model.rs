@@ -90,7 +90,9 @@ impl Loaded {
     }
 
     pub fn check(&self, m: &Method) -> Vec<Finding> {
-        compat::check(m, &self.ws, &self.inst, &self.catalog)
+        let mut f = compat::check(m, &self.ws, &self.inst, &self.catalog);
+        f.extend(compat::unusual_parameters(m, &self.ws, &self.templates));
+        f
     }
 
     fn errors(&self, m: &Method) -> usize {

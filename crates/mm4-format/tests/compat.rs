@@ -396,3 +396,30 @@ fn offered_fixes_clear_what_they_fix() {
         assert_eq!(left, 0);
     }
 }
+
+#[test]
+fn settings_no_real_step_has_are_flagged() {
+    // IMCStips moved from 96ST to 96SV keeps heightVariable /
+    // columnOffsetVariable, which no real Aspirate(96SV) has (27 Nov 2026).
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let (Ok(lo491), Ok(lo111)) = (
+        Workspace::read(&root.join("target/MethodManager4/Workspaces/LO491")),
+        Workspace::read(&root.join("target/LO111 MagTool")),
+    ) else {
+        return;
+    };
+    let templates = mm4_format::templates::Templates::learn([&lo491, &lo111]);
+    let Some(m) = method(&lo491, "IMCStips_1mL.met") else {
+        return;
+    };
+    // Real methods: nothing unusual.
+    assert!(compat::unusual_parameters(&m, &lo491, &templates).is_empty());
+    let (moved, _) =
+        mm4_format::templates::use_tool(&m, &lo491, &templates, "Lynx", "96ST", "96SV");
+    let found = compat::unusual_parameters(&moved, &lo491, &templates);
+    assert!(
+        found.iter().any(|f| f.name.contains("heightVariable")
+            && moved.steps[f.step.unwrap_or(0)].command_name == "Aspirate(96SV)"),
+        "{found:?}"
+    );
+}
