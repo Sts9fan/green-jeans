@@ -16,6 +16,7 @@ checked against MM4 itself with small test methods.
 | `mm4-runner` | Runs methods: flow control, variables, lists, waits, sub-methods, with devices behind a trait and a simulation |
 | `theta-odm` | theta ODM modules (thetaTemp, thetaShake, thetaFlex) as a simulated device |
 | `gj-mcp` | The MCP server for agents |
+| `mm4-remote` | Client for MM4's remote API: start methods, follow them, variables |
 | `gj` | The command line |
 | `gj-app` | The desktop app, `green-jeans` |
 
@@ -106,6 +107,8 @@ gj use-tool FILE.met --from 96ST --to 96SV [--remove-unconverted]
 gj lynx set WS --component NAME --set Tag=Value
 gj lynx remove WS --component NAME
 gj make-checks WS --out DIR     MM4 methods that test the runner's rules
+gj remote --host H state|last|get|set|start|stop|watch
+                                talk to a running MM4
 gj mcp                          the MCP server, on stdin/stdout
 ```
 
@@ -168,6 +171,28 @@ gj build R.recipe --workspace WS [--out NEW.met] [--check]
 writing it (every method we have does). `--full` writes every parameter, so the
 recipe doesn't depend on the usual values learned from your methods. See
 `examples/hello.recipe`.
+
+## Running methods in MM4 remotely
+
+MM4 has a remote API (TCP/JSON, documented by Dynamic Devices as "MethodManager
+4 Raw TCP/IP Socket Communication API"); switch MM4's TCP server on (default
+port 47000). Then from any machine on its network:
+
+```bash
+gj remote --host LYNX-PC state                 # workspace, mode, devices, running method
+gj remote --host LYNX-PC last                  # how the last method ended
+gj remote --host LYNX-PC get Col_Sample        # read a variable
+GJ_MM4_PASSWORD=… gj remote --host LYNX-PC start "IMCStips_1mL gj fixed" --yes --follow
+GJ_MM4_PASSWORD=… gj remote --host LYNX-PC stop --yes
+```
+
+Reading needs nothing. Starting, stopping, setting variables and clearing
+errors need `--yes` and MM4's remote password (from `GJ_MM4_PASSWORD` or
+`--password-stdin`; never stored). MM4 itself also requires: a workspace
+loaded, devices initialized, execution (not Test) mode, user level "User",
+E-stop clear, and the method's "User Permission Level" flag. `--follow`
+listens for MM4's notifications and prints progress until the method ends.
+The `mm4-remote` crate is the client.
 
 ## Agents (MCP)
 

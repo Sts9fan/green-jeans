@@ -1343,6 +1343,7 @@ dependencies = [
  "clap",
  "gj-mcp",
  "mm4-format",
+ "mm4-remote",
  "mm4-runner",
  "roxmltree",
  "serde_json",
@@ -1960,6 +1961,14 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "mm4-remote"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

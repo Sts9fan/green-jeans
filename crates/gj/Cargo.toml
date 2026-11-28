@@ -10,7 +10,8 @@ mm4-format.workspace = true
 mm4-runner.workspace = true
 theta-odm.workspace = true
 gj-mcp.workspace = true
-clap.workspace = true
+mm4-remote.workspace = true
+clap = { workspace = true, features = ["derive", "env"] }
 roxmltree.workspace = true
 serde_json.workspace = true
 

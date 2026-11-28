@@ -6,6 +6,7 @@ mod checks;
 mod compat;
 mod lynx_edit;
 mod recipe;
+mod remote;
 mod simulate;
 
 use clap::{Parser, Subcommand};
@@ -63,6 +64,8 @@ enum Command {
     Build(recipe::BuildArgs),
     /// Move a method's steps from one head to another (e.g. 96ST to 96SV).
     UseTool(recipe::UseToolArgs),
+    /// Talk to a running MM4 (its TCP server on): state, variables, start/stop methods.
+    Remote(remote::Args),
     /// Run the Green Jeans MCP server on stdin/stdout, for agents.
     Mcp,
 }
@@ -105,6 +108,7 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
         Command::Export(args) => recipe::export(&args),
         Command::Build(args) => recipe::build(&args),
         Command::UseTool(args) => recipe::use_tool(&args),
+        Command::Remote(args) => remote::run(&args),
         Command::Mcp => {
             gj_mcp::serve()?;
             Ok(ExitCode::SUCCESS)
