@@ -19,6 +19,11 @@ pub struct RunArgs {
     /// Print the run log as JSON.
     #[arg(long)]
     json: bool,
+    /// Run in real time: waits really wait, and pressing Return skips the
+    /// wait in progress (prompts are still answered by --answer /
+    /// --default-answer). Devices are still simulated.
+    #[arg(long)]
+    real_time: bool,
 }
 
 #[derive(clap::Args)]
@@ -107,15 +112,25 @@ impl Common {
         name: &str,
         method: &mm4_format::Method,
     ) -> CliResult<(Report, SimDevices)> {
+        let mut clock = self.clock()?;
+        self.simulate_with(ws, name, method, &mut clock)
+    }
+
+    fn simulate_with(
+        &self,
+        ws: &Workspace,
+        name: &str,
+        method: &mm4_format::Method,
+        clock: &mut dyn mm4_runner::run::Clock,
+    ) -> CliResult<(Report, SimDevices)> {
         let mut host = self.host()?;
         let mut devices = self.devices()?;
-        let mut clock = self.clock()?;
         let report = {
             // theta ODM modules are simulated as modules; other devices only log.
             let mut theta = theta_odm::ThetaDevices::simulated(ws, clock.now(), &mut devices)?;
             let mut runner = Runner::new(ws, &mut theta, &mut host);
             runner.step_limit = self.step_limit;
-            runner.run(name, method, self.vars()?, &mut clock)
+            runner.run(name, method, self.vars()?, clock)
         };
         Ok((report, devices))
     }
@@ -151,13 +166,34 @@ pub fn run(args: &RunArgs) -> CliResult<ExitCode> {
         .ok_or_else(|| format!("{} is not in {}'s Methods folder", rel.display(), ws.name))?;
     let method = mf.method.as_ref().map_err(|e| e.clone())?;
     let name = rel.to_string_lossy();
-    let (report, _) = args.common.simulate(&ws, &name, method)?;
+    let (report, start) = if args.real_time {
+        // Each line typed (Return) skips the wait in progress.
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut line = String::new();
+            while std::io::stdin().read_line(&mut line).is_ok_and(|n| n > 0) {
+                line.clear();
+                if tx.send(()).is_err() {
+                    break;
+                }
+            }
+        });
+        let mut clock = mm4_runner::realtime::RealClock::with_skips(rx);
+        let start = mm4_runner::run::Clock::now(&clock);
+        eprintln!("Running {name} in real time; Return skips a wait.");
+        (
+            args.common.simulate_with(&ws, &name, method, &mut clock)?.0,
+            start,
+        )
+    } else {
+        let start = args.common.clock()?.now();
+        (args.common.simulate(&ws, &name, method)?.0, start)
+    };
 
     if args.json {
         println!("{}", serde_json::to_string_pretty(&report.events)?);
     } else {
-        let start = args.common.clock()?;
-        print_log(&report, start.now());
+        print_log(&report, start);
     }
     Ok(if report.outcome == Outcome::Completed {
         ExitCode::SUCCESS

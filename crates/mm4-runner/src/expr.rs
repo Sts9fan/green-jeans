@@ -1,5 +1,7 @@
-//! Arithmetic for the Expression command: numbers, `+ - * /`, parentheses and
-//! unary minus, after `#var#` substitution.
+//! Arithmetic for the Expression command and for every place a step names a
+//! variable: numbers, `+ - * / %`, `^` (power), parentheses, unary minus,
+//! variable names (`Col_Sample + 1`), and the functions `min`, `max`,
+//! `round`, `floor`, `ceil`, `abs` and `sqrt`; `#var#` is substituted first.
 
 use crate::error::{RunError, RunResult};
 use crate::vars::parse_number;
@@ -11,6 +13,11 @@ pub const MAX_DEPTH: usize = 64;
 
 /// Evaluate an expression that has already had its variables substituted.
 pub fn evaluate(text: &str) -> RunResult<f64> {
+    evaluate_with(text, &|_| None)
+}
+
+/// Evaluate, looking up names with `lookup` (a variable's number).
+pub fn evaluate_with(text: &str, lookup: &dyn Fn(&str) -> Option<f64>) -> RunResult<f64> {
     if text.len() > MAX_LEN {
         return Err(invalid(text, "too long"));
     }
@@ -19,6 +26,7 @@ pub fn evaluate(text: &str) -> RunResult<f64> {
         bytes: text.as_bytes(),
         pos: 0,
         depth: 0,
+        lookup,
     };
     let value = p.sum()?;
     p.skip_space();
@@ -40,6 +48,7 @@ struct Parser<'a> {
     bytes: &'a [u8],
     pos: usize,
     depth: usize,
+    lookup: &'a dyn Fn(&str) -> Option<f64>,
 }
 
 impl Parser<'_> {
@@ -70,13 +79,17 @@ impl Parser<'_> {
 
     fn product(&mut self) -> RunResult<f64> {
         let mut value = self.unary()?;
-        while let Some(op @ (b'*' | b'/')) = self.peek() {
+        while let Some(op @ (b'*' | b'/' | b'%')) = self.peek() {
             self.pos += 1;
             let rhs = self.unary()?;
-            if op == b'/' && rhs == 0.0 {
+            if op != b'*' && rhs == 0.0 {
                 return Err(invalid(self.text, "division by zero"));
             }
-            value = if op == b'*' { value * rhs } else { value / rhs };
+            value = match op {
+                b'*' => value * rhs,
+                b'/' => value / rhs,
+                _ => value % rhs,
+            };
         }
         Ok(value)
     }
@@ -91,8 +104,24 @@ impl Parser<'_> {
                 self.pos += 1;
                 self.nested(|p| p.unary())
             }
-            _ => self.atom(),
+            _ => self.power(),
         }
+    }
+
+    /// `a ^ b`, binding tighter than unary minus on the left (`-2^2` = -4)
+    /// and right to left (`2^3^2` = 2^9).
+    fn power(&mut self) -> RunResult<f64> {
+        let base = self.atom()?;
+        if self.peek() == Some(b'^') {
+            self.pos += 1;
+            let exp = self.nested(|p| p.unary())?;
+            let v = base.powf(exp);
+            if !v.is_finite() {
+                return Err(invalid(self.text, "power out of range"));
+            }
+            return Ok(v);
+        }
+        Ok(base)
     }
 
     fn nested(&mut self, f: impl FnOnce(&mut Self) -> RunResult<f64>) -> RunResult<f64> {
@@ -143,8 +172,83 @@ impl Parser<'_> {
                 let s = self.text.get(start..self.pos).unwrap_or_default();
                 parse_number(s).ok_or_else(|| invalid(self.text, "bad number"))
             }
+            Some(c) if c.is_ascii_alphabetic() || c == b'_' => {
+                let start = self.pos;
+                while self
+                    .bytes
+                    .get(self.pos)
+                    .is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'_' || *c == b'.')
+                {
+                    self.pos += 1;
+                }
+                let name = self
+                    .text
+                    .get(start..self.pos)
+                    .unwrap_or_default()
+                    .to_owned();
+                if self.peek() == Some(b'(') {
+                    self.pos += 1;
+                    let mut args = Vec::new();
+                    if self.peek() != Some(b')') {
+                        loop {
+                            args.push(self.nested(|p| p.sum())?);
+                            match self.peek() {
+                                Some(b',') => self.pos += 1,
+                                _ => break,
+                            }
+                        }
+                    }
+                    if self.peek() != Some(b')') {
+                        return Err(invalid(
+                            self.text,
+                            "missing ) after the function's arguments",
+                        ));
+                    }
+                    self.pos += 1;
+                    return self.call(&name, &args);
+                }
+                (self.lookup)(&name).ok_or_else(|| {
+                    invalid(
+                        self.text,
+                        &format!("{name} is not a variable holding a number"),
+                    )
+                })
+            }
             _ => Err(invalid(self.text, "expected a number")),
         }
+    }
+
+    fn call(&self, name: &str, args: &[f64]) -> RunResult<f64> {
+        let one = || match args {
+            [x] => Ok(*x),
+            _ => Err(invalid(self.text, &format!("{name}() takes one number"))),
+        };
+        Ok(match name.to_ascii_lowercase().as_str() {
+            "min" | "max" if args.is_empty() => {
+                return Err(invalid(self.text, &format!("{name}() needs numbers")))
+            }
+            "min" => args.iter().copied().fold(f64::INFINITY, f64::min),
+            "max" => args.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+            "round" => match args {
+                [x] => x.round(),
+                [x, d] if (0.0..=15.0).contains(d) => {
+                    let f = 10f64.powi(d.round() as i32);
+                    (x * f).round() / f
+                }
+                _ => return Err(invalid(self.text, "round(x) or round(x, digits 0-15)")),
+            },
+            "floor" => one()?.floor(),
+            "ceil" => one()?.ceil(),
+            "abs" => one()?.abs(),
+            "sqrt" => {
+                let x = one()?;
+                if x < 0.0 {
+                    return Err(invalid(self.text, "sqrt of a negative number"));
+                }
+                x.sqrt()
+            }
+            _ => return Err(invalid(self.text, &format!("unknown function {name}()"))),
+        })
     }
 }
 
@@ -162,6 +266,37 @@ mod tests {
         assert_eq!(evaluate(" 10 / 4 ")?, 2.5);
         assert_eq!(evaluate("2--1")?, 3.0);
         assert_eq!(evaluate("1E-05*2")?, 2e-5);
+        Ok(())
+    }
+
+    #[test]
+    fn variables_functions_and_more_operators() -> RunResult<()> {
+        let vars = |n: &str| match n {
+            "Col_Sample" => Some(3.0),
+            "Height" => Some(70.0),
+            _ => None,
+        };
+        let e = |t: &str| evaluate_with(t, &vars);
+        assert_eq!(e("Col_Sample + 1")?, 4.0);
+        assert_eq!(e("Height*2 - Col_Sample")?, 137.0);
+        assert_eq!(e("10 % 4")?, 2.0);
+        assert_eq!(e("2^3^2")?, 512.0);
+        assert_eq!(e("-2^2")?, -4.0);
+        assert_eq!(e("max(Col_Sample, 5, 1)")?, 5.0);
+        assert_eq!(e("min(Height, 9)")?, 9.0);
+        assert_eq!(e("round(2.345, 2)")?, 2.35);
+        assert_eq!(e("floor(Height / 9)")?, 7.0);
+        assert_eq!(e("ceil(0.1) + abs(-2) + sqrt(16)")?, 7.0);
+        for bad in [
+            "Nope + 1",
+            "sqrt(-1)",
+            "foo(1)",
+            "max()",
+            "round(1,2,3)",
+            "10 % 0",
+        ] {
+            assert!(e(bad).is_err(), "{bad}");
+        }
         Ok(())
     }
 

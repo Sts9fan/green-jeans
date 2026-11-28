@@ -10,6 +10,7 @@
 pub mod error;
 pub mod expr;
 pub mod program;
+pub mod realtime;
 pub mod run;
 pub mod sim;
 pub mod time;

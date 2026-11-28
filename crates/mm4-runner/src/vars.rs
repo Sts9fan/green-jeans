@@ -38,6 +38,26 @@ impl Variables {
         self.values.iter().map(|(k, v)| (k.as_str(), v.as_str()))
     }
 
+    /// What a step's variable field gives: the variable's value when it
+    /// names one, otherwise the field read as an expression over variables
+    /// (`Col_Sample + 1`, `max(Height, 10)`, `#Rows# * 8`), as a number.
+    pub fn value_of(&self, reference: &str) -> RunResult<String> {
+        if let Some(v) = self.get(reference) {
+            return Ok(v.to_owned());
+        }
+        let text = self.substitute(reference)?;
+        if let Some(v) = self.get(text.trim()) {
+            return Ok(v.to_owned());
+        }
+        let lookup = |name: &str| self.get(name).and_then(parse_number);
+        match crate::expr::evaluate_with(&text, &lookup) {
+            Ok(n) => Ok(format_number(n)),
+            // A plain name that isn't set: say so, as before.
+            Err(_) if is_name(reference) => self.require(reference).map(str::to_owned),
+            Err(e) => Err(e),
+        }
+    }
+
     /// Replace `#name#` and `#name,FORMAT#` with variable values.
     ///
     /// A `#` that doesn't start a well-formed reference is kept as written, so

@@ -433,6 +433,28 @@ fn check_parameters(cx: &mut Ctx<'_>, i: usize, step: &Step, device: &str) {
         }
     }
 
+    // Green Jeans reads a variable field as an expression (`Col_Sample + 1`);
+    // MM4 only takes a variable's name there.
+    for p in &step.parameters {
+        let is_var_field = p.key.ends_with("Variable") || p.key == "VariableName";
+        let Some(v) = p.value.as_ref().and_then(Value::as_text) else {
+            continue;
+        };
+        if is_var_field && looks_like_expression(v) {
+            cx.push(
+                Level::Warning,
+                Some(i),
+                "expression",
+                v,
+                format!(
+                    "{}: {} = {v:?} is an expression; Green Jeans runs it, but MM4 only takes a variable's name here",
+                    step.command_name, p.key
+                ),
+                Vec::new(),
+            );
+        }
+    }
+
     // The order axes home in names axes (and heads' plunger axes).
     if let Some(order) = text_param(step, "homeOrder").filter(|o| !is_dynamic(o)) {
         let known = cx.inst.names(device, &["Axis"]);
@@ -1304,4 +1326,13 @@ pub fn placements(method: &Method, inst: &Instrument) -> Vec<Placement> {
         }
     }
     out
+}
+
+/// Text in a variable field that's an expression rather than a name.
+fn looks_like_expression(v: &str) -> bool {
+    let v = v.trim();
+    !v.is_empty()
+        && !(v.starts_with('#') && v.ends_with('#'))
+        && v.chars()
+            .any(|c| "+*/%^()".contains(c) || c == ' ' && v.contains(|c: char| "-+*/".contains(c)))
 }

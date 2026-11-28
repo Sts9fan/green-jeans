@@ -54,6 +54,21 @@ Check, Simulate and Save as… (saving
 keeps a `.met.bak` of anything it replaces). `--screenshot OUT.bmp` saves an
 image of the window and closes.
 
+### Views and the Lynx builder
+
+- **Steps / Text / Worktable** tabs: the step list; the method as a recipe
+  you can edit and apply (**+ New method** starts one); and the worktable
+  drawn to scale with the method's labware (tips, plates, waste; labware the
+  workspace doesn't define is outlined in red). Click a plate to mark every
+  step that uses it.
+- **Lynx builder** (top bar): every component of each device config
+  (Lynx.config, …) with its settings; change them, enable/disable, remove,
+  or add a head/tool from another configuration. Changes go to a workspace
+  copy gj made (a new one if needed), never your own workspace.
+- **Missing heads** can also move a method to a head the workspace has
+  (**Use 96SV instead**): its steps become real steps of that head, values
+  kept; anything that doesn't carry over is listed.
+
 ### Agent panel
 
 Click **Agent**, pick an agent (Claude Code via `claude-agent-acp`, Codex via
@@ -73,7 +88,7 @@ prints what happened.
 gj method FILE.met              show a method's steps
 gj workspace FOLDER             devices, worktables, methods
 gj check FOLDER                 read every workspace below FOLDER
-gj run FILE.met                 simulate a method (MM4-style log)
+gj run FILE.met [--real-time]   simulate a method (MM4-style log)
 gj run-all FOLDER               simulate every method
 gj compat FILE.met [--workspace WS] [--program-data DIR] [--fix NEW.met ...]
                                 will MM4 open it here? which steps are affected?
@@ -86,12 +101,31 @@ gj deploy COPY... --to MM4/Workspaces
 gj export FILE.met              the method as a plain-text recipe
 gj build R.recipe --workspace WS
                                 a method from a recipe
+gj use-tool FILE.met --from 96ST --to 96SV [--remove-unconverted]
+                                move a method's steps to another head
+gj lynx set WS --component NAME --set Tag=Value
+gj lynx remove WS --component NAME
 gj make-checks WS --out DIR     MM4 methods that test the runner's rules
 gj mcp                          the MCP server, on stdin/stdout
 ```
 
 Workspace changes are always made in copies; `gj deploy` only writes folders gj
 made and moves old ones aside instead of deleting them.
+
+## Running and expressions
+
+`gj run FILE.met` simulates in virtual time. `gj run FILE.met --real-time`
+runs on the wall clock (devices still simulated): a Wait really waits, and
+pressing **Return** skips the wait in progress (the log says it was skipped
+and after how long).
+
+Wherever a step takes a variable (`DurationVariable`, `heightVariable`,
+`ValueVariable`, Loop variables, …) Green Jeans also takes an expression:
+variable names, numbers, `+ - * / % ^`, parentheses, and `min max round
+floor ceil abs sqrt` — e.g. `Col_Sample + 1`, `max(Height, 10)`,
+`round(Volume * 1.05, 1)`. The Expression command takes the same. MM4 only
+takes a variable's name in those fields, so `gj compat` warns about
+expressions there.
 
 ## Recipes: methods as text
 

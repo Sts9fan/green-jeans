@@ -22,6 +22,12 @@ pub trait Clock {
     fn now(&self) -> f64;
     /// Wait this many seconds.
     fn sleep(&mut self, seconds: f64);
+    /// A Wait step's wait: up to `seconds`, returning how long it really
+    /// waited (less when the operator skipped it).
+    fn wait(&mut self, seconds: f64) -> f64 {
+        self.sleep(seconds);
+        seconds
+    }
 }
 
 /// The operator: prompts and messages.
@@ -374,7 +380,9 @@ impl<'a> Runner<'a> {
                 let value = if text.trim().is_empty() {
                     String::new()
                 } else {
-                    let n = expr::evaluate(&ctx.vars.substitute(text)?)?;
+                    let vars = &ctx.vars;
+                    let lookup = |name: &str| vars.get(name).and_then(crate::vars::parse_number);
+                    let n = expr::evaluate_with(&vars.substitute(text)?, &lookup)?;
                     if *clear {
                         format_number(n)
                     } else {
@@ -498,7 +506,12 @@ impl<'a> Runner<'a> {
                     }
                     None => secs,
                 };
-                ctx.clock.sleep(remaining);
+                let waited = ctx.clock.wait(remaining);
+                if remaining - waited > 0.001 {
+                    ctx.note(format!(
+                        "Wait skipped by the operator after {waited:.1} s of {remaining:.1} s"
+                    ));
+                }
                 Flow::Next
             }
             Op::UserInput { var, prompt } => {
@@ -606,19 +619,22 @@ fn next_branch(ops: &[Op], mut at: usize, vars: &Variables) -> RunResult<Flow> {
 fn resolve(operand: &Operand, vars: &Variables) -> RunResult<String> {
     match operand {
         Operand::Text(t) => Ok(t.clone()),
-        Operand::Var(v) => vars.require(v).map(str::to_owned),
+        // A variable, or an expression over variables (`Col_Sample + 1`).
+        Operand::Var(v) => vars.value_of(v),
     }
 }
 
 fn number(vars: &Variables, name: &str) -> RunResult<f64> {
-    let v = vars.require(name)?;
+    let v = vars.value_of(name)?;
+    let v = v.as_str();
     parse_number(v).ok_or_else(|| RunError::Invalid(format!("{name} = {v:?} is not a number")))
 }
 
 /// Compare a variable with a value. Numbers compare as numbers when both sides
 /// are numbers; `Matches` and `BeginsWith` ignore case.
 pub fn test(cond: &Condition, vars: &Variables) -> RunResult<bool> {
-    let left = vars.require(&cond.var)?;
+    let left = vars.value_of(&cond.var)?;
+    let left = left.as_str();
     let right = resolve(&cond.value, vars)?;
     let numbers = parse_number(left).zip(parse_number(&right));
     Ok(match cond.op {
