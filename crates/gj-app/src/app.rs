@@ -51,6 +51,7 @@ pub struct GreenJeans {
     /// The layout label picked on the worktable; its steps are marked.
     wt_label: Option<String>,
     lynx: crate::lynx::Builder,
+    mm4: crate::mm4panel::Panel,
     /// ProgramData was found from the workspace (not chosen by hand).
     program_data_auto: bool,
     /// Workspaces opened before, newest first.
@@ -309,6 +310,7 @@ impl GreenJeans {
             worktable: crate::worktable::View::default(),
             wt_label: None,
             lynx: crate::lynx::Builder::default(),
+            mm4: crate::mm4panel::Panel::default(),
             program_data_auto: start.program_data.is_none(),
             recent: load_recent(),
             choose_workspace: Vec::new(),
@@ -319,6 +321,9 @@ impl GreenJeans {
             Some("worktable") => View::Worktable,
             _ => View::Steps,
         };
+        if let Some(t) = &start.mm4 {
+            app.mm4.connect_to(t, None);
+        }
         if let Some(c) = &start.lynx {
             app.mode = Mode::Lynx;
             app.lynx.selected = (!c.is_empty()).then(|| c.clone());
@@ -1024,6 +1029,15 @@ impl GreenJeans {
             ui.selectable_value(&mut self.mode, Mode::Lynx, "Lynx builder")
                 .on_hover_text("See and change the instrument configuration (Lynx.config)");
             ui.separator();
+            let (colour, word) = self.mm4.light();
+            let text = RichText::new(format!("MM4 ● {word}")).color(colour);
+            if ui
+                .selectable_label(self.mm4.open, text)
+                .on_hover_text("What MM4 on the instrument PC is doing (read-only)")
+                .clicked()
+            {
+                self.mm4.open = !self.mm4.open;
+            }
             let label = if self.chat.agent.is_some() {
                 "Agent ●"
             } else {
@@ -2490,6 +2504,8 @@ impl eframe::App for GreenJeans {
         }
         self.agent_events();
         self.poll_drafts();
+        let ctx = ui.ctx().clone();
+        self.mm4.tick(&ctx);
         if self.chat.agent.is_some() {
             // Keep looking for draft changes while an agent works.
             ui.ctx()
@@ -2550,6 +2566,15 @@ impl eframe::App for GreenJeans {
             .show(ui, |ui| {
                 self.method_list(ui);
             });
+        if self.mm4.open {
+            let open_ws = self.loaded.as_ref().map(|l| l.ws.name.clone());
+            egui::Panel::right("mm4")
+                .resizable(true)
+                .default_size(320.0)
+                .show(ui, |ui| {
+                    self.mm4.ui(ui, open_ws.as_deref());
+                });
+        }
         if self.chat.open {
             egui::Panel::right("agent")
                 .resizable(true)

@@ -1,7 +1,7 @@
 //! Green Jeans desktop app.
 //!
 //! `green-jeans [WORKSPACE] [--program-data DIR] [--method PATH] [--step N]
-//! [--fix-heads] [--view steps|text|worktable] [--lynx COMPONENT]
+//! [--fix-heads] [--view steps|text|worktable] [--lynx COMPONENT] [--mm4 HOST[:PORT]]
 //! [--screenshot OUT.bmp]`: open a workspace (and a method and step) at start;
 //! `--screenshot` saves an image of the window and closes, for checking the UI.
 
@@ -10,6 +10,7 @@
 mod agent;
 mod app;
 mod lynx;
+mod mm4panel;
 mod model;
 mod theme;
 mod worktable;
@@ -33,6 +34,8 @@ pub struct Start {
     pub view: Option<String>,
     /// Start in the Lynx builder (with this component picked, if given).
     pub lynx: Option<String>,
+    /// Show the MM4 status panel for HOST[:PORT] and check it.
+    pub mm4: Option<String>,
 }
 
 fn parse_args() -> Start {
@@ -49,6 +52,7 @@ fn parse_args() -> Start {
             "--fix-heads" => s.fix_heads = true,
             "--view" => s.view = args.next(),
             "--lynx" => s.lynx = Some(args.next().unwrap_or_default()),
+            "--mm4" => s.mm4 = args.next(),
             _ => s.workspace = Some(a),
         }
     }

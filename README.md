@@ -197,6 +197,12 @@ E-stop clear, and the method's "User Permission Level" flag. `--follow`
 listens for MM4's notifications and prints progress until the method ends.
 The `mm4-remote` crate is the client.
 
+In the app, **MM4 ●** in the top bar shows what MM4 is doing (green ready or
+running, amber Test mode / paused / waiting for someone, red E-stop, error
+pause or unreachable); click it for the panel: workspace, worktables, state,
+the running method and step, the last run, checked every 5 s. Read-only.
+`green-jeans --mm4 HOST[:PORT]` opens it at start.
+
 ## Agents (MCP)
 
 `gj mcp` offers `open_workspace`, `list_methods`, `read_method`,

@@ -11,6 +11,7 @@ path = "src/main.rs"
 
 [dependencies]
 mm4-format.workspace = true
+mm4-remote.workspace = true
 mm4-runner.workspace = true
 theta-odm.workspace = true
 eframe = "0.37"

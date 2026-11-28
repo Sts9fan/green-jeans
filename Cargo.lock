@@ -1356,6 +1356,7 @@ version = "0.1.0"
 dependencies = [
  "eframe",
  "mm4-format",
+ "mm4-remote",
  "mm4-runner",
  "rfd",
  "serde_json",
