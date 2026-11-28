@@ -57,6 +57,19 @@ pub enum Fix {
     Rename { value: String },
     /// Enable a step (e.g. the disabled End If that makes MM4 stop).
     EnableStep { step: usize },
+    /// The device config lacks this tool: make a workspace copy with it,
+    /// brought from another config (`edit::add_tool`). Not a method change.
+    AddTool { device: String, tool: String },
+    /// The tool is in the device config but disabled: make a workspace copy
+    /// with it enabled (`edit::enable_tool`). Not a method change.
+    EnableTool { device: String, tool: String },
+}
+
+impl Fix {
+    /// Fixes that change the workspace (a copy of it), not the method.
+    pub fn is_workspace_change(&self) -> bool {
+        matches!(self, Fix::AddTool { .. } | Fix::EnableTool { .. })
+    }
 }
 
 /// Parameters that name something from a workspace list, and which list.
@@ -266,6 +279,10 @@ pub fn check(
                         ),
                         tools.iter().map(|t| (*t).to_owned()).collect(),
                     );
+                    cx.fix(Fix::AddTool {
+                        device: device.name.clone(),
+                        tool: label.to_owned(),
+                    });
                 } else if comps
                     .iter()
                     .find(|c| c.name == label)
@@ -286,6 +303,10 @@ pub fn check(
                         ),
                         Vec::new(),
                     );
+                    cx.fix(Fix::EnableTool {
+                        device: device.name.clone(),
+                        tool: label.to_owned(),
+                    });
                 }
             }
         }
@@ -1151,6 +1172,11 @@ pub fn apply_fix(
             s.enabled = true;
             let change = format!("step {step} {} enabled", s.command_name);
             return Ok((m, vec![change]));
+        }
+        Fix::AddTool { tool, .. } | Fix::EnableTool { tool, .. } => {
+            return Err(format!(
+                "{tool} is fixed in the workspace (a copy with the tool), not the method"
+            ));
         }
     }
     Ok(apply(method, inst, &fixes))

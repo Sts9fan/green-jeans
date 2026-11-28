@@ -1,7 +1,7 @@
 //! Green Jeans desktop app.
 //!
 //! `green-jeans [WORKSPACE] [--program-data DIR] [--method PATH] [--step N]
-//! [--screenshot OUT.bmp]`: open a workspace (and a method and step) at start;
+//! [--fix-heads] [--screenshot OUT.bmp]`: open a workspace (and a method and step) at start;
 //! `--screenshot` saves an image of the window and closes, for checking the UI.
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -23,6 +23,8 @@ pub struct Start {
     pub agent_run: Option<String>,
     /// Open with the agent panel showing.
     pub show_agent: bool,
+    /// Open the missing-heads window for the method at start.
+    pub fix_heads: bool,
 }
 
 fn parse_args() -> Start {
@@ -36,6 +38,7 @@ fn parse_args() -> Start {
             "--screenshot" => s.screenshot = args.next().map(Into::into),
             "--agent-run" => s.agent_run = args.next(),
             "--agent" => s.show_agent = true,
+            "--fix-heads" => s.fix_heads = true,
             _ => s.workspace = Some(a),
         }
     }

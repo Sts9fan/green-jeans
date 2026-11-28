@@ -31,7 +31,13 @@ steps, indented by block, with problems marked in red; pick a step to see what's
 wrong with it and edit its parameters. Problems gj knows how to fix have a
 button or a list right beside them: use the workspace's device of the same
 kind, relink labware by name, swap in another labware type, replace a missing
-location or profile name everywhere, or enable a disabled End If. **Add step**
+location or profile name everywhere, or enable a disabled End If.
+A missing or disabled head (96ST, VVP96, …) opens **Missing heads**: pick
+where to bring each head from (other workspaces' configs and their `.bak`s are
+offered, or browse for one; 96SV can come in as 96ST), and Green Jeans makes a
+copy of the workspace with them and reopens the method there. **Deploy to
+MM4…** copies a workspace Green Jeans made into MM4's Workspaces folder
+(close MM4 first; a copy already there is moved to `gj-replaced`). **Add step**
 inserts any command the workspace's devices use, shaped from real methods.
 Check, Simulate and Save as… (saving
 keeps a `.met.bak` of anything it replaces). `--screenshot OUT.bmp` saves an

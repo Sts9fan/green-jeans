@@ -7,6 +7,7 @@
 
 pub mod catalog;
 pub mod compat;
+pub mod edit;
 pub mod error;
 pub mod instrument;
 pub mod method;

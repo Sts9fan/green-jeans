@@ -4,10 +4,11 @@ use crate::agent::{self, Agent, FromAgent, McpSetup};
 use crate::model::{self, Draft, Loaded, StepEdit};
 use eframe::egui::{self, Color32, RichText};
 use mm4_format::compat::{self, Finding, Fix, Level};
+use mm4_format::edit;
 use serde_json::Value as Json;
 use std::collections::BTreeMap;
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime};
 
 const RED: Color32 = Color32::from_rgb(220, 70, 60);
@@ -34,6 +35,55 @@ pub struct GreenJeans {
     frames: u32,
     chat: Chat,
     ctx: Option<egui::Context>,
+    tool_fix: Option<ToolFix>,
+    deploy: Option<DeployForm>,
+}
+
+/// The "missing heads" window: every head the method needs that the
+/// workspace lacks or has disabled, each with a config to bring it from.
+/// The fix is a new workspace copy; the workspace itself isn't changed.
+struct ToolFix {
+    rows: Vec<ToolRow>,
+    /// Tools found near the workspace: (device, config file, kind, name).
+    sources: Vec<(String, PathBuf, String, String)>,
+    out_name: String,
+}
+
+struct ToolRow {
+    device: String,
+    tool: String,
+    /// It's in the config but disabled: only enable it.
+    enable: bool,
+    /// The source to bring it from (index into `sources`).
+    pick: Option<usize>,
+}
+
+/// The "Deploy to MM4" window.
+struct DeployForm {
+    copy: PathBuf,
+    to: String,
+    mm4_closed: bool,
+}
+
+/// MM4's Workspaces folder on the Windows VM, when it's mounted.
+const VM_WORKSPACES: &str = "/Volumes/[C] Windows 11.hidden/MethodManager4/Workspaces";
+
+/// "96SV as 96ST — PipetteTool in LO111 MagTool/Configuration/Lynx.config".
+fn source_label(s: &(String, PathBuf, String, String), tool: &str) -> String {
+    let (_, file, kind, name) = s;
+    let short: Vec<_> = file
+        .iter()
+        .rev()
+        .take(3)
+        .map(|c| c.to_string_lossy().into_owned())
+        .collect();
+    let short: Vec<_> = short.into_iter().rev().collect();
+    let r#as = if name == tool {
+        String::new()
+    } else {
+        format!(" as {tool}")
+    };
+    format!("{name}{as} — {kind} in {}", short.join("/"), as = r#as)
 }
 
 /// One line of the agent conversation.
@@ -138,6 +188,8 @@ impl GreenJeans {
             frames: 0,
             chat: Chat::new(),
             ctx: None,
+            tool_fix: None,
+            deploy: None,
         };
         app.chat.open = start.show_agent;
         if start.workspace.is_some() {
@@ -146,6 +198,9 @@ impl GreenJeans {
                 app.open_method(PathBuf::from(m));
                 if let Some(i) = start.step {
                     app.select_step(i);
+                }
+                if start.fix_heads {
+                    app.open_tool_fix();
                 }
             }
         }
@@ -772,6 +827,10 @@ impl GreenJeans {
 
     /// Apply a finding's fix to the method on screen.
     fn apply_fix(&mut self, fix: &Fix, choice: Option<String>) {
+        if fix.is_workspace_change() {
+            self.open_tool_fix();
+            return;
+        }
         let (Some(l), Some(d)) = (&self.loaded, &mut self.draft) else {
             return;
         };
@@ -787,6 +846,371 @@ impl GreenJeans {
                 }
             }
             Err(e) => self.status = e,
+        }
+    }
+
+    /// Open the missing-heads window for every head the method lacks.
+    fn open_tool_fix(&mut self) {
+        let (Some(l), Some(d)) = (&self.loaded, &self.draft) else {
+            return;
+        };
+        let mut rows: Vec<ToolRow> = Vec::new();
+        for f in &d.findings {
+            let (device, tool, enable) = match &f.fix {
+                Some(Fix::AddTool { device, tool }) => (device, tool, false),
+                Some(Fix::EnableTool { device, tool }) => (device, tool, true),
+                _ => continue,
+            };
+            if !rows.iter().any(|r| &r.device == device && &r.tool == tool) {
+                rows.push(ToolRow {
+                    device: device.clone(),
+                    tool: tool.clone(),
+                    enable,
+                    pick: None,
+                });
+            }
+        }
+        // Look beside the workspace and one level up, and beside the
+        // ProgramData folder (where other instruments' folders often are).
+        // Not wider: on the VM share that would scan the whole drive.
+        let ws = &l.ws.folder;
+        let pd = self.program_data_text.trim();
+        let folders: Vec<PathBuf> = ws
+            .ancestors()
+            .skip(1)
+            .take(2)
+            .map(Path::to_path_buf)
+            .chain(
+                (!pd.is_empty())
+                    .then(|| Path::new(pd).parent().map(Path::to_path_buf))
+                    .flatten(),
+            )
+            .collect();
+        let mut sources = Vec::new();
+        let mut devices: Vec<&String> = rows.iter().map(|r| &r.device).collect();
+        devices.dedup();
+        for dev in devices {
+            for (file, kind, name) in edit::find_tools(&folders, dev) {
+                sources.push((dev.clone(), file, kind, name));
+            }
+        }
+        let mut tf = ToolFix {
+            rows,
+            sources,
+            out_name: String::new(),
+        };
+        pick_defaults(&mut tf, ws);
+        let tools: Vec<_> = tf.rows.iter().map(|r| r.tool.as_str()).collect();
+        tf.out_name = unique_name(ws, &format!("{} gj {}", l.ws.name, tools.join("+")));
+        self.tool_fix = Some(tf);
+    }
+
+    fn tool_fix_window(&mut self, ctx: &egui::Context) {
+        let Some(tf) = &mut self.tool_fix else { return };
+        let mut open = true;
+        let mut make = false;
+        let mut browse = false;
+        egui::Window::new("Missing heads")
+            .open(&mut open)
+            .collapsible(false)
+            .default_width(620.0)
+            .show(ctx, |ui| {
+                ui.label(
+                    "MM4 won't open this method until the instrument configuration has these \
+                     heads, enabled. Green Jeans makes a copy of the workspace with them and \
+                     reopens the method there; this workspace isn't changed.",
+                );
+                ui.add_space(6.0);
+                egui::Grid::new("tool-rows")
+                    .num_columns(2)
+                    .spacing([12.0, 6.0])
+                    .show(ui, |ui| {
+                        for (ri, r) in tf.rows.iter_mut().enumerate() {
+                            ui.label(RichText::new(format!("{} · {}", r.tool, r.device)).strong());
+                            if r.enable {
+                                ui.label("It's there but disabled: enable it.");
+                            } else {
+                                let text = r.pick.and_then(|i| tf.sources.get(i)).map_or_else(
+                                    || "Choose where to bring it from…".to_owned(),
+                                    |s| source_label(s, &r.tool),
+                                );
+                                let mut order: Vec<usize> = (0..tf.sources.len())
+                                    .filter(|&i| tf.sources[i].0 == r.device)
+                                    .collect();
+                                order.sort_by_key(|&i| tf.sources[i].3 != r.tool);
+                                egui::ComboBox::from_id_salt(("tool-source", ri))
+                                    .selected_text(text)
+                                    .width(460.0)
+                                    .show_ui(ui, |ui| {
+                                        if order.is_empty() {
+                                            ui.label("No configs found nearby; Browse for one.");
+                                        }
+                                        for i in order {
+                                            ui.selectable_value(
+                                                &mut r.pick,
+                                                Some(i),
+                                                source_label(&tf.sources[i], &r.tool),
+                                            );
+                                        }
+                                    });
+                            }
+                            ui.end_row();
+                        }
+                    });
+                if ui.button("Browse for another config file…").clicked() {
+                    browse = true;
+                }
+                ui.label(
+                    RichText::new(
+                        "A head with another name is added under the name the method uses \
+                         (e.g. 96SV as 96ST). Axes it needs come with it.",
+                    )
+                    .small()
+                    .weak(),
+                );
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.label("New workspace copy");
+                    ui.add(egui::TextEdit::singleline(&mut tf.out_name).desired_width(360.0));
+                });
+                let ready = tf.rows.iter().all(|r| r.enable || r.pick.is_some())
+                    && !tf.out_name.trim().is_empty();
+                if ui
+                    .add_enabled(ready, egui::Button::new("Make the copy and reopen there"))
+                    .clicked()
+                {
+                    make = true;
+                }
+            });
+        if browse {
+            self.browse_tool_source();
+        }
+        if make {
+            self.make_tool_copy();
+        } else if !open {
+            self.tool_fix = None;
+        }
+    }
+
+    /// Add a config file picked by hand to the missing-heads sources.
+    fn browse_tool_source(&mut self) {
+        let Some(tf) = &mut self.tool_fix else { return };
+        let Some(file) = rfd::FileDialog::new()
+            .set_title("A device config with the head")
+            .add_filter("Config", &["config", "bak"])
+            .pick_file()
+        else {
+            return;
+        };
+        let found = edit::tools_in_file(&file);
+        if found.is_empty() {
+            self.status = format!("{} has no heads or tools.", file.display());
+            return;
+        }
+        let mut devices: Vec<String> = tf.rows.iter().map(|r| r.device.clone()).collect();
+        devices.dedup();
+        for dev in devices {
+            for (kind, name) in &found {
+                tf.sources
+                    .push((dev.clone(), file.clone(), kind.clone(), name.clone()));
+            }
+        }
+        // Pick from it where nothing is picked yet and it has the name.
+        let n = tf.sources.len() - found.len();
+        for r in tf.rows.iter_mut().filter(|r| r.pick.is_none()) {
+            r.pick = (n..tf.sources.len())
+                .find(|&i| tf.sources[i].0 == r.device && tf.sources[i].3 == r.tool);
+        }
+        self.status = format!("{}: {} heads/tools.", file.display(), found.len());
+    }
+
+    /// Make the workspace copy with the heads, then reopen the workspace and
+    /// the method (as it is on screen, edits included) from the copy.
+    fn make_tool_copy(&mut self) {
+        let (Some(tf), Some(l)) = (&self.tool_fix, &self.loaded) else {
+            return;
+        };
+        let ws = l.ws.folder.clone();
+        let Some(parent) = ws.parent() else { return };
+        let out = parent.join(tf.out_name.trim());
+        if out.exists() {
+            self.status = format!("{} already exists; choose another name.", out.display());
+            return;
+        }
+        // Group the heads to add by source file, so each file is one step.
+        let mut groups: Vec<((String, PathBuf), Vec<String>)> = Vec::new();
+        for r in tf.rows.iter().filter(|r| !r.enable) {
+            let Some((dev, file, _, name)) = r.pick.and_then(|i| tf.sources.get(i)) else {
+                self.status = format!("Choose where to bring {} from.", r.tool);
+                return;
+            };
+            let spec = if name == &r.tool {
+                name.clone()
+            } else {
+                format!("{name}={}", r.tool)
+            };
+            let key = (dev.clone(), file.clone());
+            match groups.iter_mut().find(|(k, _)| *k == key) {
+                Some((_, v)) => v.push(spec),
+                None => groups.push((key, vec![spec])),
+            }
+        }
+        let enables: Vec<(String, String)> = tf
+            .rows
+            .iter()
+            .filter(|r| r.enable)
+            .map(|r| (r.device.clone(), r.tool.clone()))
+            .collect();
+        let mut log = Vec::new();
+        let mut made = false;
+        let mut result: Result<(), String> = Ok(());
+        for (dev, tool) in &enables {
+            let r = if made {
+                edit::enable_tool(&out, dev, tool, None)
+            } else {
+                edit::enable_tool(&ws, dev, tool, Some(&out))
+            };
+            match r {
+                Ok(lines) => {
+                    log.extend(lines);
+                    made = true;
+                }
+                Err(e) => {
+                    result = Err(format!("Couldn't enable {tool}: {e}"));
+                    break;
+                }
+            }
+        }
+        if result.is_ok() {
+            for ((dev, file), tools) in groups {
+                let args = edit::AddToolArgs {
+                    workspace: if made { out.clone() } else { ws.clone() },
+                    from: file,
+                    tools: tools.clone(),
+                    out: out.clone(),
+                    disabled: false,
+                    device: dev,
+                };
+                match edit::add_tool(&args) {
+                    Ok(lines) => {
+                        log.extend(lines);
+                        made = true;
+                    }
+                    Err(e) => {
+                        result = Err(format!("Couldn't add {}: {e}", tools.join(", ")));
+                        break;
+                    }
+                }
+            }
+        }
+        self.output = log.join("\n");
+        if let Err(e) = result {
+            self.status = if made {
+                format!("{e} (the copy {} is part made)", out.display())
+            } else {
+                e
+            };
+            return;
+        }
+        self.tool_fix = None;
+        // Reopen there, keeping the method as it is on screen.
+        let draft = self.draft.take();
+        let selected = self.selected;
+        self.workspace_text = out.display().to_string();
+        self.open_workspace();
+        let opened = self.status.clone();
+        if self.loaded.as_ref().is_some_and(|l| l.ws.folder == out) {
+            self.draft = draft;
+            self.recheck();
+            if let Some(i) = selected {
+                self.select_step(i);
+            }
+            let left = self.draft.as_ref().map_or(0, |d| {
+                d.findings
+                    .iter()
+                    .filter(|f| f.level == Level::Error)
+                    .count()
+            });
+            self.status = format!(
+                "Made the copy {} and reopened the method there: {}. \
+                 Deploy to MM4… puts it on the instrument.",
+                out.display(),
+                if left == 0 {
+                    "MM4 should open it".to_owned()
+                } else {
+                    format!("{left} problem(s) left")
+                }
+            );
+        } else {
+            self.status = format!("Made {}, but reopening failed: {opened}", out.display());
+        }
+    }
+
+    fn deploy_window(&mut self, ctx: &egui::Context) {
+        let Some(form) = &mut self.deploy else { return };
+        let mut open = true;
+        let mut go = None;
+        egui::Window::new("Deploy to MM4")
+            .open(&mut open)
+            .collapsible(false)
+            .default_width(560.0)
+            .show(ctx, |ui| {
+                ui.label(format!(
+                    "Copy {} into MM4's Workspaces folder. Only folders Green Jeans made are \
+                     written; one already there with this name is moved to gj-replaced, \
+                     never deleted.",
+                    form.copy
+                        .file_name()
+                        .map(|n| n.to_string_lossy())
+                        .unwrap_or_default()
+                ));
+                ui.horizontal(|ui| {
+                    ui.label("MM4 Workspaces folder");
+                    ui.add(egui::TextEdit::singleline(&mut form.to).desired_width(340.0));
+                    if ui.button("Browse…").clicked() {
+                        if let Some(p) = rfd::FileDialog::new().pick_folder() {
+                            form.to = p.display().to_string();
+                        }
+                    }
+                });
+                ui.checkbox(
+                    &mut form.mm4_closed,
+                    "MM4 is closed (it reads workspaces at start and may hold the files)",
+                );
+                ui.horizontal(|ui| {
+                    let ok = !form.to.trim().is_empty();
+                    if ui.add_enabled(ok, egui::Button::new("Preview")).clicked() {
+                        go = Some(true);
+                    }
+                    if ui
+                        .add_enabled(ok && form.mm4_closed, egui::Button::new("Deploy"))
+                        .clicked()
+                    {
+                        go = Some(false);
+                    }
+                });
+            });
+        if let Some(dry_run) = go {
+            let args = edit::DeployArgs {
+                copies: vec![form.copy.clone()],
+                to: PathBuf::from(form.to.trim()),
+                retire: Vec::new(),
+                dry_run,
+            };
+            match edit::deploy(&args) {
+                Ok(lines) => {
+                    self.output = lines.join("\n");
+                    if dry_run {
+                        self.status = "Deploy preview below.".into();
+                    } else {
+                        self.status = format!("Deployed to {}.", args.to.display());
+                        self.deploy = None;
+                    }
+                }
+                Err(e) => self.status = format!("Not deployed: {e}"),
+            }
+        } else if !open {
+            self.deploy = None;
         }
     }
 
@@ -844,13 +1268,6 @@ impl GreenJeans {
                     );
                 }
                 None => {}
-            }
-            if f.fix.is_none() && f.what == "tool" {
-                ui.label(
-                    RichText::new("Fix in the instrument configuration: gj lynx add-tool")
-                        .small()
-                        .weak(),
-                );
             }
         }
         if let Some((fix, choice)) = chosen_fix {
@@ -985,6 +1402,29 @@ impl GreenJeans {
             {
                 self.save_as();
             }
+            let copy = self
+                .loaded
+                .as_ref()
+                .map(|l| l.ws.folder.clone())
+                .filter(|f| f.join("gj-changes.txt").is_file());
+            if ui
+                .add_enabled(copy.is_some(), egui::Button::new("Deploy to MM4…"))
+                .on_disabled_hover_text("Only workspace copies Green Jeans made can be deployed")
+                .clicked()
+            {
+                if let Some(copy) = copy {
+                    let to = if Path::new(VM_WORKSPACES).is_dir() {
+                        VM_WORKSPACES.to_owned()
+                    } else {
+                        String::new()
+                    };
+                    self.deploy = Some(DeployForm {
+                        copy,
+                        to,
+                        mm4_closed: false,
+                    });
+                }
+            }
             ui.separator();
             ui.label(RichText::new(&self.status).small());
         });
@@ -1048,6 +1488,22 @@ fn fix_controls(
                 out = Some((fix.clone(), None));
             }
         }
+        Fix::AddTool { tool, .. } => {
+            if ui
+                .button(format!("Add {tool} in a workspace copy…"))
+                .clicked()
+            {
+                out = Some((fix.clone(), None));
+            }
+        }
+        Fix::EnableTool { tool, .. } => {
+            if ui
+                .button(format!("Enable {tool} in a workspace copy…"))
+                .clicked()
+            {
+                out = Some((fix.clone(), None));
+            }
+        }
         Fix::SwapLabware { .. } | Fix::Rename { .. } => {
             let choice = choices.entry(key.clone()).or_default();
             egui::ComboBox::from_id_salt(&key)
@@ -1076,6 +1532,33 @@ fn fix_controls(
         }
     });
     out
+}
+
+/// Choose each missing head's source: the same name, preferring another
+/// workspace's current config over a `.bak` or this workspace's own.
+fn pick_defaults(tf: &mut ToolFix, ws: &Path) {
+    for r in tf.rows.iter_mut().filter(|r| !r.enable) {
+        r.pick = (0..tf.sources.len())
+            .filter(|&i| tf.sources[i].0 == r.device && tf.sources[i].3 == r.tool)
+            .min_by_key(|&i| {
+                let f = &tf.sources[i].1;
+                (f.starts_with(ws), f.extension().is_some_and(|x| x == "bak"))
+            });
+    }
+}
+
+/// `base`, or `base 2`, `base 3`, … beside the workspace if that's taken.
+fn unique_name(ws: &Path, base: &str) -> String {
+    let Some(parent) = ws.parent() else {
+        return base.to_owned();
+    };
+    let mut name = base.to_owned();
+    let mut n = 2;
+    while parent.join(&name).exists() {
+        name = format!("{base} {n}");
+        n += 1;
+    }
+    name
 }
 
 /// "Add step" row: device, command, Add. Returns (device, command, position).
@@ -1245,5 +1728,128 @@ impl eframe::App for GreenJeans {
         egui::CentralPanel::default().show(ui, |ui| {
             self.step_list(ui);
         });
+        let ctx = ui.ctx().clone();
+        self.tool_fix_window(&ctx);
+        self.deploy_window(&ctx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    type R = Result<(), Box<dyn std::error::Error>>;
+
+    fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
+        std::fs::create_dir_all(to)?;
+        for e in std::fs::read_dir(from)? {
+            let e = e?;
+            let name = e.file_name();
+            if name.to_string_lossy().starts_with("._") {
+                continue;
+            }
+            if e.file_type()?.is_dir() {
+                copy_tree(&e.path(), &to.join(&name))?;
+            } else {
+                std::fs::copy(e.path(), to.join(&name))?;
+            }
+        }
+        Ok(())
+    }
+
+    fn data(rel: &str) -> Option<PathBuf> {
+        let p = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../..")
+            .join(rel);
+        p.exists().then_some(p)
+    }
+
+    fn scratch(name: &str) -> std::io::Result<PathBuf> {
+        let d = std::env::temp_dir().join(format!("gj-app-test-{name}-{}", std::process::id()));
+        if d.exists() {
+            std::fs::remove_dir_all(&d)?;
+        }
+        std::fs::create_dir_all(&d)?;
+        Ok(d)
+    }
+
+    fn tool_errors(app: &GreenJeans) -> usize {
+        app.draft.as_ref().map_or(0, |d| {
+            d.findings
+                .iter()
+                .filter(|f| f.what == "tool" && f.level == Level::Error)
+                .count()
+        })
+    }
+
+    fn open(ws: &Path, method: &str) -> GreenJeans {
+        GreenJeans::new(crate::Start {
+            workspace: Some(ws.display().to_string()),
+            method: Some(method.into()),
+            ..Default::default()
+        })
+    }
+
+    /// LO491 lacks the 96ST head; bring LO111 MagTool's 96SV as 96ST.
+    #[test]
+    fn adds_a_missing_head_from_another_config() -> R {
+        let (Some(ws), Some(other)) = (
+            data("target/MethodManager4/Workspaces/LO491"),
+            data("target/LO111 MagTool/Configuration/Lynx.config"),
+        ) else {
+            return Ok(());
+        };
+        let dir = scratch("add")?;
+        copy_tree(&ws, &dir.join("LO491"))?;
+        std::fs::copy(other, dir.join("Lynx.config"))?;
+        let mut app = open(&dir.join("LO491"), "IMCStips_1mL.met");
+        assert!(tool_errors(&app) > 0);
+        app.open_tool_fix();
+        let tf = app.tool_fix.as_mut().ok_or("no window")?;
+        assert_eq!(tf.rows.len(), 1);
+        assert_eq!(tf.rows[0].tool, "96ST");
+        assert!(!tf.rows[0].enable);
+        let i = tf
+            .sources
+            .iter()
+            .position(|s| s.3 == "96SV" && s.1.ends_with("Lynx.config"))
+            .ok_or("96SV not offered")?;
+        tf.rows[0].pick = Some(i);
+        assert_eq!(tf.out_name, "LO491 gj 96ST");
+        app.make_tool_copy();
+        let out = dir.join("LO491 gj 96ST");
+        assert!(out.join("gj-changes.txt").is_file(), "{}", app.status);
+        assert_eq!(app.loaded.as_ref().map(|l| l.ws.folder.clone()), Some(out));
+        assert_eq!(tool_errors(&app), 0, "{}", app.status);
+        assert!(app.tool_fix.is_none());
+        std::fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    /// "96ST off" has the head but disabled: enable it in a copy.
+    #[test]
+    fn enables_a_disabled_head() -> R {
+        let Some(ws) = data("test-workspaces/LO491 gj 96ST off") else {
+            return Ok(());
+        };
+        let dir = scratch("enable")?;
+        copy_tree(&ws, &dir.join("off"))?;
+        let mut app = open(&dir.join("off"), "IMCStips_1mL gj fixed.met");
+        assert!(tool_errors(&app) > 0);
+        app.open_tool_fix();
+        let tf = app.tool_fix.as_ref().ok_or("no window")?;
+        assert!(tf.rows.iter().all(|r| r.enable));
+        app.make_tool_copy();
+        assert_eq!(tool_errors(&app), 0, "{}", app.status);
+        // The method opens clean there, labware included.
+        let errors = app.draft.as_ref().map_or(99, |d| {
+            d.findings
+                .iter()
+                .filter(|f| f.level == Level::Error)
+                .count()
+        });
+        assert_eq!(errors, 0, "{}", app.status);
+        std::fs::remove_dir_all(dir)?;
+        Ok(())
     }
 }
