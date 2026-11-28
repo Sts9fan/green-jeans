@@ -102,6 +102,11 @@ pub fn list() -> Json {
             "answers": { "type": "object", "additionalProperties": { "type": "string" }, "description": "User Input answers by variable." },
             "default_answer": s("Answer for any other prompt."),
             "set": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Variables to set first." } }), &["method"]) },
+        { "name": "method_as_recipe", "description": "A method as a recipe: plain text, one `Command @Device` line per step and `key = value` lines for parameters that differ from the usual. Easiest way to read or rewrite a whole method; edit it and give it back with recipe_to_draft. Format: '# Green Jeans recipe 1', optional 'name = …' / 'description = …', then steps; `(off)` disables a step; `- key` removes a parameter; a parameter the command doesn't have needs its type: `key [String] = …`; step numbers (`3.`) and indentation are ignored.",
+          "inputSchema": schema(json!({ "method": s("Draft name or saved path."), "full": { "type": "boolean", "description": "Write every parameter, not only those that differ from the usual." } }), &["method"]) },
+        { "name": "recipe_to_draft", "description": "Build a draft from a recipe (see method_as_recipe). Replaces a draft of the same name. Errors name the recipe line.",
+          "inputSchema": schema(json!({ "name": s("Draft name."), "recipe": s("The recipe text."),
+            "layout_from": s("Draft name or saved path whose worktable layout and settings to use (default: the draft being replaced, else none).") }), &["name", "recipe"]) },
         { "name": "save_method", "description": "Write a draft as a .met file in the workspace's Methods folder. Refuses to replace a file unless overwrite is true (then the old file is kept as .met.bak).",
           "inputSchema": schema(json!({ "method": s("Draft name."), "path": s("Path relative to Methods/ (default: <name>.met)."), "overwrite": { "type": "boolean" } }), &["method"]) },
     ])
@@ -235,6 +240,7 @@ impl Session {
                     .get("name")
                     .or_else(|| args.get("path"))
                     .and_then(Json::as_str),
+                "recipe_to_draft" => args.get("name").and_then(Json::as_str),
                 "add_step" | "set_params" | "remove_step" | "set_enabled" | "save_method" => {
                     args.get("method").and_then(Json::as_str)
                 }
@@ -281,6 +287,8 @@ impl Session {
             "check_method" => self.check_method(args),
             "simulate_method" => self.simulate_method(args),
             "save_method" => self.save_method(args),
+            "method_as_recipe" => self.method_as_recipe(args),
+            "recipe_to_draft" => self.recipe_to_draft(args),
             other => Err(format!("unknown tool {other}")),
         }
     }
@@ -522,39 +530,12 @@ impl Session {
         if self.drafts.contains_key(&name) {
             return Err(format!("a draft {name:?} is already open"));
         }
-        let method = Method {
-            name: String::new(),
-            description: args
-                .get("description")
-                .and_then(Json::as_str)
-                .unwrap_or_default()
-                .to_owned(),
-            steps: Vec::new(),
-            worktable_resource_maps: Vec::new(),
-            sub_method_only: false,
-            user_permission: false,
-            plate_index: Some(-1),
-            plate_name: String::new(),
-            schedule_id: String::new(),
-            uses_links: Some(false),
-            has_complete_worktable: Some(false),
-            email: Some(mm4_format::method::EmailSettings {
-                send: false,
-                use_global_settings: true,
-                sender: String::new(),
-                smtp_server: String::new(),
-                smtp_port: Some(587),
-                smtp_user: String::new(),
-                smtp_password: mm4_format::method::Secret::default(),
-                smtp_enable_ssl: true,
-                recipients: String::new(),
-                in_test_mode: false,
-                on_start: false,
-                on_pause_or_error: false,
-                on_finish: false,
-            }),
-            other: Vec::new(),
-        };
+        let mut method = mm4_format::recipe::empty_method();
+        method.description = args
+            .get("description")
+            .and_then(Json::as_str)
+            .unwrap_or_default()
+            .to_owned();
         self.drafts
             .insert(name.clone(), Draft { method, path: None });
         Ok(format!("New draft {name:?}. Add steps with add_step."))
@@ -760,6 +741,42 @@ impl Session {
         Ok(out)
     }
 
+    fn method_as_recipe(&self, args: &Json) -> ToolResult {
+        let o = self.open()?;
+        let m = self.method(arg_str(args, "method")?)?;
+        let full = args.get("full").and_then(Json::as_bool).unwrap_or(false);
+        let mut text = mm4_format::recipe::export(&m, &o.ws, &o.templates, full, None)?;
+        if mm4_format::recipe::needs_base(&m).is_some() {
+            text.push_str(
+                "\n# (This method has a worktable layout; recipe_to_draft keeps it when\n# layout_from names this method or the draft is replaced.)\n",
+            );
+        }
+        Ok(text)
+    }
+
+    fn recipe_to_draft(&mut self, args: &Json) -> ToolResult {
+        let name = arg_str(args, "name")?.to_owned();
+        let text = arg_str(args, "recipe")?;
+        let r = mm4_format::recipe::parse(text)?;
+        if r.steps.len() > MAX_STEPS {
+            return Err(format!("at most {MAX_STEPS} steps"));
+        }
+        let base = match args.get("layout_from").and_then(Json::as_str) {
+            Some(from) => Some(self.method(from)?),
+            None => self.drafts.get(&name).map(|d| d.method.clone()),
+        };
+        let o = self.open()?;
+        let (m, notes) = mm4_format::recipe::assemble(&r, &o.ws, &o.templates, base)?;
+        let n = m.steps.len();
+        let path = self.drafts.get(&name).and_then(|d| d.path.clone());
+        self.drafts.insert(name.clone(), Draft { method: m, path });
+        let mut out = format!("Draft {name:?} built from the recipe: {n} steps.");
+        for note in notes {
+            out.push_str(&format!("\nnote: {note}"));
+        }
+        Ok(out)
+    }
+
     fn save_method(&mut self, args: &Json) -> ToolResult {
         let folder = self.open()?.ws.folder.join("Methods");
         let overwrite = args
@@ -812,5 +829,64 @@ impl Session {
             target.display(),
             d.method.steps.len()
         ))
+    }
+}
+
+#[cfg(test)]
+mod recipe_tests {
+    use super::*;
+
+    /// A method read as a recipe and built back as a draft is the same
+    /// method; an edited recipe changes the draft.
+    #[test]
+    fn recipe_tools_round_trip() -> Result<(), String> {
+        let ws = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../test-workspaces/LO491 gj 96ST on");
+        if !ws.is_dir() {
+            return Ok(());
+        }
+        let mut s = Session::default();
+        s.call(
+            "open_workspace",
+            &json!({ "path": ws.display().to_string() }),
+        )?;
+        s.call(
+            "open_method",
+            &json!({ "path": "IMCStips_1mL gj fixed.met", "name": "imcs" }),
+        )?;
+        let original = s.method("imcs")?;
+        let text = s.call("method_as_recipe", &json!({ "method": "imcs" }))?;
+        assert!(text.starts_with("# Green Jeans recipe 1"));
+        s.call(
+            "recipe_to_draft",
+            &json!({ "name": "imcs", "recipe": text }),
+        )?;
+        let norm = |m: &Method| {
+            let mut steps = m.steps.clone();
+            for st in &mut steps {
+                st.device_id.make_ascii_lowercase();
+                st.parameters.sort_by(|a, b| a.key.cmp(&b.key));
+            }
+            steps
+        };
+        assert_eq!(norm(&s.method("imcs")?), norm(&original));
+        assert_eq!(
+            s.method("imcs")?.worktable_resource_maps,
+            original.worktable_resource_maps
+        );
+        let edited = text.replacen("\n1. ", "\n(off) Wait @Logic\n    Duration = 2\n\n1. ", 1);
+        s.call(
+            "recipe_to_draft",
+            &json!({ "name": "imcs", "recipe": edited }),
+        )?;
+        let m = s.method("imcs")?;
+        assert_eq!(m.steps.len(), original.steps.len() + 1);
+        assert!(!m.steps[1].enabled);
+        let bad = s.call(
+            "recipe_to_draft",
+            &json!({ "name": "x", "recipe": "Wait @Nowhere\n" }),
+        );
+        assert!(bad.is_err_and(|e| e.contains("line 1")));
+        Ok(())
     }
 }

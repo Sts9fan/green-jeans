@@ -83,6 +83,9 @@ gj lynx show|check WS           a workspace's instrument configuration
 gj lynx add-tool WS --from CONFIG --tool NAME[=NEW] --out COPY
 gj lynx add-labware COPY --from LIST.config --name NAME
 gj deploy COPY... --to MM4/Workspaces
+gj export FILE.met              the method as a plain-text recipe
+gj build R.recipe --workspace WS
+                                a method from a recipe
 gj make-checks WS --out DIR     MM4 methods that test the runner's rules
 gj mcp                          the MCP server, on stdin/stdout
 ```
@@ -90,12 +93,55 @@ gj mcp                          the MCP server, on stdin/stdout
 Workspace changes are always made in copies; `gj deploy` only writes folders gj
 made and moves old ones aside instead of deleting them.
 
+## Recipes: methods as text
+
+A recipe is a method in plain text, for writing methods by hand or by script,
+reviewing them and keeping them in git:
+
+```
+# Green Jeans recipe 1
+description = "Transfer with 96ST tips"
+
+7. Set Tip Type(96ST) @Lynx
+    tipTypeName = DDX-96-1250F
+14. Begin Loop @Logic
+  15. Aspirate(96ST) @Lynx
+      height = 70
+      motionProfileName = Mid Speed
+  16. (off) Wait @Logic
+      Duration = 5
+19. Loop Until @Logic
+```
+
+- One `Command @Device` line per step; the lines under it set parameters,
+  `key = value`. Parameters not given keep their usual value (learned from
+  real methods, as **Add step** does); `- key` removes one.
+- Step numbers and indentation are only for reading: add, move and delete
+  steps freely. `(off)` disables a step. `#` starts a comment.
+- A misspelt parameter or device is an error naming the line. A parameter the
+  command doesn't have needs its type: `key [String] = …`.
+- `"…"` quotes values with spaces at the ends, empty values, or ones starting
+  with a quote; `null` is no value.
+- `base = NAME.base.met` names a method file holding the worktable layout and
+  settings (its steps are ignored); without it the method starts empty.
+
+```bash
+gj export METHOD.met [--full] [--out R.recipe]   # write NAME.recipe (and NAME.base.met)
+gj build R.recipe --workspace WS [--out NEW.met] [--check]
+```
+
+`gj export` checks that the recipe builds back to the same method before
+writing it (every method we have does). `--full` writes every parameter, so the
+recipe doesn't depend on the usual values learned from your methods. See
+`examples/hello.recipe`.
+
 ## Agents (MCP)
 
 `gj mcp` offers `open_workspace`, `list_methods`, `read_method`,
 `list_commands`, `describe_command`, `new_method`, `open_method`, `add_step`,
-`set_params`, `remove_step`, `set_enabled`, `check_method`, `simulate_method`
-and `save_method`. Steps are built from templates learned from real methods,
+`set_params`, `remove_step`, `set_enabled`, `check_method`, `simulate_method`,
+`save_method`, and `method_as_recipe` / `recipe_to_draft` to read and write a
+whole method as a recipe. Steps are built from templates learned from real methods,
 so they have the command ids and parameters MM4 expects.
 
 Claude Code:

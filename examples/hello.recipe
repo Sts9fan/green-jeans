@@ -1,0 +1,18 @@
+# Green Jeans recipe 1
+description = "A first method written as a recipe"
+
+# Steps are `Command @Device`; the indented lines under a step set its
+# parameters. Anything not set keeps its usual value. Numbers like `3.` and
+# indentation are only for reading.
+
+Comment @Logic
+    Comment = Written by hand as a recipe
+Expression @Logic
+    Expression = 3
+    AssignToVariable = Rounds
+Begin Loop @Logic
+  Wait @Logic
+      Duration = 5
+  (off) Wait @Logic
+      Duration = 60
+Loop Until @Logic

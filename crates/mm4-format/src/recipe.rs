@@ -318,6 +318,7 @@ pub fn export(
                 (Some(v), Some(u)) if v.type_name() == u.type_name() => String::new(),
                 (Some(v), None) if usual.is_some() && matches!(v, Value::Text(_)) => String::new(),
                 (Some(v), _) => format!(" [{}]", short_type(v.type_name())),
+                (None, None) => " [String]".to_owned(),
                 (None, _) => String::new(),
             };
             let value = p
@@ -644,11 +645,20 @@ pub fn assemble(
             match existing {
                 Some(i) => s.parameters[i].value = value,
                 None => {
-                    if sp.type_name.is_none() && !s.command_id.is_empty() && rs.id.is_none() {
-                        notes.push(format!(
-                            "line {}: {} isn't a usual parameter of {}; added as text",
-                            rs.line, sp.key, rs.command_name
-                        ));
+                    if sp.type_name.is_none() {
+                        let keys: Vec<&str> = s
+                            .parameters
+                            .iter()
+                            .map(|p| p.key.as_str())
+                            .filter(|k| *k != "VID" && !k.contains('.'))
+                            .collect();
+                        return Err(err(format!(
+                            "{} has no parameter {:?} (a new one needs its type, e.g. `{} [String] = …`); it has: {}",
+                            rs.command_name,
+                            sp.key,
+                            sp.key,
+                            keys.join(", ")
+                        )));
                     }
                     s.parameters.push(Parameter {
                         key: sp.key.clone(),
