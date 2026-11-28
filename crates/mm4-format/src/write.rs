@@ -294,6 +294,22 @@ impl Method {
         x.out
     }
 
+    /// Write the method to `target`, checking first that what's written
+    /// reads back the same. A file already there is kept as `.met.bak`.
+    pub fn save(&self, target: &std::path::Path) -> std::result::Result<(), String> {
+        let bytes = self.to_bytes();
+        let text = crate::text::decode(&bytes).map_err(|e| e.to_string())?;
+        let back = Method::parse(&text).map_err(|e| e.to_string())?;
+        if &back != self {
+            return Err("the written method doesn't read back the same; not saved".into());
+        }
+        if target.exists() {
+            std::fs::copy(target, target.with_extension("met.bak"))
+                .map_err(|e| format!("backing up: {e}"))?;
+        }
+        std::fs::write(target, bytes).map_err(|e| e.to_string())
+    }
+
     /// The bytes of a `.met` file: UTF-8 with a byte-order mark.
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut bytes = vec![0xEF, 0xBB, 0xBF];

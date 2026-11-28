@@ -296,6 +296,33 @@ fn parse_locations(root: roxmltree::Node<'_, '_>) -> Result<Vec<Location>> {
         .collect()
 }
 
+/// Folders at or below `dir` (up to 6 levels) holding a Workspace.config.
+pub fn find_workspaces(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+    if dir.join("Workspace.config").is_file() {
+        out.push(dir.to_path_buf());
+        return;
+    }
+    if depth >= 6 {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut dirs: Vec<PathBuf> = entries
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .map(|e| e.path())
+        .filter(|p| {
+            !p.file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with('.'))
+        })
+        .collect();
+    dirs.sort();
+    for d in dirs {
+        find_workspaces(&d, depth + 1, out);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

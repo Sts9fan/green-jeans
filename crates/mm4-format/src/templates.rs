@@ -73,6 +73,24 @@ struct Acc {
 
 impl Templates {
     /// Learn from every readable, current method in these workspaces.
+    /// Learn from the workspaces beside `folder` (its parent's workspaces),
+    /// or from `folder` alone when it has none: what the app, `gj` and the
+    /// MCP server learn from by default. Returns how many workspaces.
+    pub fn learn_near(folder: &std::path::Path) -> (Templates, usize) {
+        let mut dirs = Vec::new();
+        if let Some(parent) = folder.parent() {
+            crate::workspace::find_workspaces(parent, 0, &mut dirs);
+        }
+        if dirs.is_empty() {
+            dirs.push(folder.to_path_buf());
+        }
+        let wss: Vec<Workspace> = dirs
+            .iter()
+            .filter_map(|d| Workspace::read(d).ok())
+            .collect();
+        (Templates::learn(&wss), wss.len())
+    }
+
     pub fn learn<'a>(workspaces: impl IntoIterator<Item = &'a Workspace>) -> Templates {
         let mut acc: BTreeMap<(String, String), Acc> = BTreeMap::new();
         for ws in workspaces {
@@ -277,7 +295,8 @@ impl CommandTemplate {
             command_id: self.command_id.clone(),
             command_name: self.command_name.clone(),
             enabled: true,
-            estimate_time: example.estimate_time.map(|_| 0.0),
+            estimate_time: (self.has_estimate_time || example.estimate_time.is_some())
+                .then_some(0.0),
             parameters,
             other: example.other.clone(),
         })

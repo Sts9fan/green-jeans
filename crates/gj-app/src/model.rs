@@ -346,17 +346,7 @@ pub fn indents(m: &Method) -> Vec<usize> {
 /// Save a method: refuses to touch the file it was opened from unless asked,
 /// keeps `.met.bak` when replacing, and checks the result reads back the same.
 pub fn save(m: &Method, target: &Path) -> Result<(), String> {
-    let bytes = m.to_bytes();
-    let back = Method::parse(&mm4_format::text::decode(&bytes).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())?;
-    if &back != m {
-        return Err("the written method doesn't read back the same; not saved".into());
-    }
-    if target.exists() {
-        std::fs::copy(target, target.with_extension("met.bak"))
-            .map_err(|e| format!("backing up: {e}"))?;
-    }
-    std::fs::write(target, bytes).map_err(|e| e.to_string())
+    m.save(target)
 }
 
 #[cfg(test)]

@@ -5,6 +5,7 @@
 mod checks;
 mod compat;
 mod lynx_edit;
+mod recipe;
 mod simulate;
 
 use clap::{Parser, Subcommand};
@@ -56,6 +57,10 @@ enum Command {
     Lynx(compat::LynxArgs),
     /// Put gj's workspace copies into MM4's Workspaces folder (never touches your own).
     Deploy(lynx_edit::DeployArgs),
+    /// Write a method as a plain-text recipe (to edit, review, keep in git).
+    Export(recipe::ExportArgs),
+    /// Build a method from a recipe.
+    Build(recipe::BuildArgs),
     /// Run the Green Jeans MCP server on stdin/stdout, for agents.
     Mcp,
 }
@@ -95,6 +100,8 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
         Command::CompatAll(args) => compat::all(&args),
         Command::Lynx(args) => compat::lynx(&args),
         Command::Deploy(args) => lynx_edit::deploy(&args),
+        Command::Export(args) => recipe::export(&args),
+        Command::Build(args) => recipe::build(&args),
         Command::Mcp => {
             gj_mcp::serve()?;
             Ok(ExitCode::SUCCESS)

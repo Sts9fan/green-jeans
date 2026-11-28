@@ -12,6 +12,7 @@ pub mod error;
 pub mod instrument;
 pub mod method;
 pub mod object;
+pub mod recipe;
 pub mod templates;
 pub mod text;
 pub mod value;
